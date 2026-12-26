@@ -150,12 +150,14 @@ flowchart LR
 - Files are found by title and group folder, because Assembly64 splits games into range folders such as `0-9/211A - 4THA`.
 - Only folders changed since the last scan are read again. Listing the games folder took 10 seconds on Donncha's external drive.
 - If the drive is missing, disks still open and Run explains what is needed.
+- Assembly64 can list a release without including its files. These are marked as soon as they are on screen, ahead of CSDb lookups, and are never picked for a disk.
+- Assembly64 deletes a collection before it downloads the new one, so a failed download leaves no folder. The app names installed collections with no folder, but not during an update. Hiding the warning lasts until the folder comes back and goes again.
 
 ### CSDb lookups
 - One release: `https://csdb.dk/webservice/?type=release&id=ID&depth=1`. A competition: `type=event`, which returns all its entries in one request.
 - These follow [CSDb's rules](https://csdb.dk/webservice/) *(Donncha, 26 Dec)*:
   - Every request names the app and gives the user's own e-mail address, which they type into Settings. Without one, the app never contacts CSDb, and still works without pictures, ratings or exact dates.
-  - One request at a time, three seconds apart *(my call)*, and cached. Votes on releases under three months old are refreshed after a month, and only if viewed.
+  - One request at a time, one second apart *(Donncha, 26 Dec)*, and cached. Votes on releases under three months old are refreshed after a month, and only if viewed.
   - If CSDb answers 429 or 403, the app stops for a quarter of an hour, then longer each time, up to a day. It remembers this after a restart.
   - Only what is on screen, or drawn for a disk, is looked up. There are no background lookups, so nothing copies their database. Until a release has been viewed, "last twelve months" goes by its year alone, and "Hide AI content" can't know about it.
 

@@ -67,6 +67,14 @@ impl Library {
         Some((v.first()?.clone(), f.metadata().ok()?.modified().ok()?))
     }
 
+    /// Collections that Assembly64 has installed but whose folders have gone.
+    pub fn missing(&self) -> Vec<String> {
+        let mut m: Vec<String> = self.folders.iter().filter(|(c, f)| !self.root.join(f).is_dir() && self.installed(c).is_some()).map(|(c, _)| c.clone()).collect();
+        m.sort();
+        // If the drive has just gone, that is not what happened.
+        if self.connected() { m } else { vec![] }
+    }
+
     pub fn games_snapshot(&self) -> Snapshot {
         let Some(base) = self.folders.get(GAMES).map(|f| self.root.join(f)) else { return Snapshot::new() };
         subfolders(&base).into_iter().flat_map(|letter| subfolders(&letter)).map(|range| {

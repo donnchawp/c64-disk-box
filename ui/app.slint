@@ -83,6 +83,8 @@ export component App inherits Window {
     in property <string> vice-place;
     in property <string> our-place;
     in property <bool> moving;
+    in property <string> missing;
+    callback hide-missing();
     in property <string> new-config;
     in property <string> new-cartridge;
     in property <string> settings-message;
@@ -143,6 +145,14 @@ export component App inherits Window {
             }
         }
         VerticalLayout {
+            if missing != "": Rectangle {
+                height: 64px; background: #f6e3b4;
+                HorizontalLayout {
+                    padding-left: 32px; padding-right: 20px; spacing: 16px;
+                    Text { text: "Missing from your library: " + missing + ". Update or install again in Assembly64, or hide this if you removed them."; color: C.ink; font-size: 14px; wrap: word-wrap; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                    VerticalLayout { alignment: center; Btn { strong: false; text: "Hide"; clicked => { root.hide-missing(); } } }
+                }
+            }
             main := Rectangle {
                 clip: true;
                 if page == Page.mixed: ScrollView {

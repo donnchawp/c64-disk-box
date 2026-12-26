@@ -19,6 +19,15 @@ pub enum News {
     Looked(String),
     Party(String, Vec<(String, Vec<Entrant>)>),
     Moved { from: Place, to: Result<Place, String> },
+    /// Installed collections whose folders have gone. Empty when all is well again.
+    Missing(Vec<String>),
+}
+
+/// Stops warning about these, until their folders come back and go again.
+pub fn hide_missing(s: &Store, names: &[String]) -> Result<()> {
+    let mut all = s.get::<Vec<String>>("settings", "hidden missing").unwrap_or_default();
+    all.extend(names.iter().filter(|n| !all.contains(n)).cloned().collect::<Vec<_>>());
+    s.put("settings", "hidden missing", &all)
 }
 
 pub enum Ask {
@@ -39,13 +48,15 @@ pub struct Keeper<F: Fetch> {
     pub pictures: PathBuf,
     read: HashMap<PathBuf, (SystemTime, u64)>,
     updating: bool,
+    /// Collections last reported as missing.
+    missing: Vec<String>,
     /// The library should be checked for lists that were missed.
     recheck: bool,
 }
 
 impl<F: Fetch> Keeper<F> {
     pub fn new(store: Store, library: Option<Library>, csdb: Csdb<F>, updates: PathBuf, pictures: PathBuf) -> Self {
-        Keeper { store, library, csdb, updates, pictures, read: HashMap::new(), updating: false, recheck: true }
+        Keeper { store, library, csdb, updates, pictures, read: HashMap::new(), updating: false, missing: vec![], recheck: true }
     }
 
     /// Checks for updates. Called every few seconds.
@@ -64,6 +75,8 @@ impl<F: Fetch> Keeper<F> {
         if updating != self.updating { self.updating = updating; news.push(News::Updating(updating)) }
         if updating || !self.library.as_ref().is_some_and(|l| l.connected()) { return news }
 
+        let missing = self.find_missing();
+        if missing != self.missing { self.missing = missing.clone(); news.push(News::Missing(missing)) }
         let recheck = std::mem::take(&mut self.recheck);
         if recheck { self.recover() }
         let has_disc = |s: &Store, v: &str| s.get::<Disc>("disc", v).is_some();
@@ -104,6 +117,16 @@ impl<F: Fetch> Keeper<F> {
         let _ = self.store.put("games", "last", &(version, lib.games_snapshot()));
     }
 
+    fn find_missing(&self) -> Vec<String> {
+        let mut missing = self.library.as_ref().filter(|l| l.connected()).map(|l| l.missing()).unwrap_or_default();
+        let hidden = self.store.get::<Vec<String>>("settings", "hidden missing").unwrap_or_default();
+        // A folder that has come back is worth a new warning if it goes again.
+        let still: Vec<&String> = hidden.iter().filter(|h| missing.contains(h)).collect();
+        if still.len() < hidden.len() && self.library.as_ref().is_some_and(|l| l.connected()) { let _ = self.store.put("settings", "hidden missing", &still); }
+        missing.retain(|m| !hidden.contains(m));
+        missing
+    }
+
     /// Notes which competitions get a disc, and says whether that has changed.
     fn find_parties(&self, version: &str) -> bool {
         let found = competitions(&self.store.releases(version));
@@ -129,10 +152,16 @@ impl<F: Fetch> Keeper<F> {
     /// Runs one CSDb request, if CSDb can be asked just now.
     fn try_csdb<T>(&mut self, ask: impl FnOnce(&mut Csdb<F>, &Store) -> Result<T>) -> Option<T> { ask(&mut self.csdb, &self.store).ok() }
 
+    /// Notes whether Assembly64 has any files for a release, and says whether that has changed.
+    fn check_files(&mut self, r: &Release) -> bool {
+        let empty = !self.has_files(r);
+        // With the drive unplugged, everything looks empty.
+        if !self.library.as_ref().is_some_and(|l| l.connected()) || self.store.get::<bool>("empty", &r.key) == Some(empty) { return false }
+        self.store.put("empty", &r.key, &empty).is_ok()
+    }
+
     /// Finds the picture and details for a release on screen.
     fn show(&mut self, r: &Release) {
-        let empty = !self.has_files(r);
-        if self.library.as_ref().is_some_and(|l| l.connected()) { let _ = self.store.put("empty", &r.key, &empty); }
         let Some(id) = r.id else { return };
         // Competition results may already include the picture's address, but not the rating or whether AI was used.
         let known = self.details(id).and_then(|d| d.image_url);
@@ -174,7 +203,12 @@ impl<F: Fetch> Keeper<F> {
                 looked = Some(Instant::now());
             }
             match asks.recv_timeout(if show.is_empty() { Duration::from_secs(5) } else { Duration::ZERO }) {
-                Ok(Ask::Show(r)) => { for x in r.into_iter().rev() { show.push_front(x) } show.truncate(40) }
+                Ok(Ask::Show(r)) => {
+                    // Quick, so it doesn't wait its turn behind CSDb.
+                    for x in &r { if self.check_files(x) { tell(News::Looked(x.key.clone())) } }
+                    for x in r.into_iter().rev() { show.push_front(x) }
+                    show.truncate(40)
+                }
                 Ok(Ask::Another(v)) => { let _ = self.make(&v); tell(News::Disc(v)) }
                 Ok(Ask::Party { version, name }) => { let p = self.party(&version, &name); tell(News::Party(name, p)) }
                 Ok(Ask::Library(l)) => { self.library = Some(l); self.recheck = true; looked = None }

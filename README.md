@@ -21,7 +21,7 @@ Open the app after Assembly64 updates and before you next restart it, because As
 
 ## CSDb
 
-Screenshots, ratings and dates come from [CSDb](https://csdb.dk). [Its rules](https://csdb.dk/webservice/) ask every program to say how to reach you, so nothing is fetched until you type your e-mail address into Settings. It goes only to csdb.dk. The app asks for one thing at a time, three seconds apart, only for what you are looking at, and keeps the answers. The service is for personal, non-profit use.
+Screenshots, ratings and dates come from [CSDb](https://csdb.dk). [Its rules](https://csdb.dk/webservice/) ask every program to say how to reach you, so nothing is fetched until you type your e-mail address into Settings. It goes only to csdb.dk. The app asks for one thing at a time, one second apart, only for what you are looking at, and keeps the answers. The service is for personal, non-profit use.
 
 ## Where things are kept
 
@@ -34,7 +34,7 @@ Everything is in `~/Documents/C64 Disk Box`:
 
 **Settings → Your disks** moves it all to another folder. The only thing kept elsewhere is a note of that folder's location, in `~/.config/c64-disk-box/location`. To back up, quit the app and copy the folder.
 
-VICE runs a temporary copy of each disk. If a game saves to it, the disk goes in `Saves` and is used next time; otherwise the copy goes away. If Assembly64 brings a newer version of a disk, your old one is kept beside it with the date in its name. The app only ever reads Assembly64's folders.
+VICE runs a temporary copy of each disk. If a game saves to it, the disk goes in `Saves` and is used next time; otherwise the copy goes away. If Assembly64 brings a newer version of a disk, your old one is kept beside it with the date in its name. The app only ever reads Assembly64's folders. If a collection's folder disappears, for example because a download failed, the app names it at the top of the window.
 
 ## Licence
 

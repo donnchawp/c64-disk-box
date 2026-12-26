@@ -1,5 +1,5 @@
-use super::touch;
-use crate::{csdb::{Csdb, Fetch}, discs::Disc, library::Library, store::Store, worker::*};
+use super::{entry, touch};
+use crate::{csdb::{Csdb, Fetch}, discs::Disc, library::Library, model::merge, store::Store, worker::*};
 use anyhow::{bail, Result};
 use std::{fs, io::Write, path::Path, time::{Duration, SystemTime}};
 
@@ -159,4 +159,63 @@ fn a_competition_that_arrives_after_the_disc_still_gets_its_own() {
     assert!(k.look(later(4)).contains(&News::Shelf));
     assert_eq!(k.store.get::<Vec<String>>("parties", "5.1.2").unwrap(), ["Big Party 2026"]);
     assert_eq!(disc(&k, "5.1.2"), before);
+}
+
+#[test]
+fn an_empty_release_is_marked_without_waiting_for_csdb() {
+    let w = World::new();
+    let release = |n: u32| merge(vec![entry("CSDB-demos-year", &format!("T{n}/G"), n, &format!("T{n}"), "G", 2026)]).remove(0);
+    touch(&w.at("lib"), "Demos/T1/G/a.d64");
+    fs::create_dir_all(w.at("lib/Demos/T2")).unwrap();
+    let (asked, k) = (Counted::default(), w.keeper());
+    crate::csdb::set_contact(&k.store, "me@example.org").unwrap();
+    let k = Keeper::new(k.store, k.library, Csdb::new(asked.clone(), Duration::ZERO), k.updates, k.pictures);
+    let (ask, asks) = std::sync::mpsc::channel();
+    let (tell, news) = std::sync::mpsc::channel();
+    let t = std::thread::spawn(move || k.run(asks, move |n| { let _ = tell.send((n, *asked.0.lock().unwrap())); }));
+    ask.send(Ask::Show(vec![release(1), release(2)])).unwrap();
+    let first = std::iter::from_fn(|| news.recv_timeout(Duration::from_secs(5)).ok()).find(|(n, _)| *n == News::Looked("2".into()));
+    drop(ask);
+    t.join().unwrap();
+    assert_eq!(first.unwrap().1, 0, "CSDb requests made before it was marked");
+    assert_eq!(Store::open(&w.at("t.db")).unwrap().get::<bool>("empty", "2"), Some(true));
+}
+
+fn missing(news: Vec<News>) -> Option<Vec<String>> { news.into_iter().find_map(|n| match n { News::Missing(m) => Some(m), _ => None }) }
+
+#[test]
+fn a_collection_whose_folder_has_gone_is_reported_until_it_is_back() {
+    let w = World::new();
+    fs::create_dir_all(w.at("lib/Games")).unwrap();
+    w.installed("CSDB-games", "5.1.2");
+    let mut k = w.keeper();
+    // Never installed, so not missing.
+    assert_eq!(missing(k.look(later(3))), None);
+    // Assembly64 removes the old folder before it downloads the new one.
+    w.installed("CSDB-demos-year", "5.1.1");
+    w.zip("CSDB-games_5.1.2-5.1.1_delta.zip", "First", 1);
+    fs::remove_dir_all(w.at("lib/Demos")).unwrap();
+    assert_eq!(missing(k.look(SystemTime::now())), None);
+    assert_eq!(missing(k.look(later(3))), Some(vec!["CSDB-demos-year".to_string()]));
+    assert_eq!(missing(k.look(later(4))), None);
+    // With the drive unplugged there is nothing to say about folders.
+    let root = std::mem::replace(&mut k.library.as_mut().unwrap().root, "/no/such/drive".into());
+    assert_eq!(missing(k.look(later(5))), None);
+    k.library.as_mut().unwrap().root = root;
+    fs::create_dir_all(w.at("lib/Demos")).unwrap();
+    assert_eq!(missing(k.look(later(6))), Some(vec![]));
+}
+
+#[test]
+fn a_hidden_warning_returns_only_if_the_folder_goes_again() {
+    let w = World::new();
+    w.installed("CSDB-demos-year", "5.1.1");
+    let gone = Some(vec!["CSDB-demos-year".to_string()]);
+    assert_eq!(missing(w.keeper().look(later(3))), gone);
+    hide_missing(&w.keeper().store, gone.as_ref().unwrap()).unwrap();
+    assert_eq!(missing(w.keeper().look(later(4))), None);
+    fs::create_dir_all(w.at("lib/Demos")).unwrap();
+    w.keeper().look(later(5));
+    fs::remove_dir_all(w.at("lib/Demos")).unwrap();
+    assert_eq!(missing(w.keeper().look(later(6))), gone);
 }

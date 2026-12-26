@@ -298,3 +298,20 @@ fn moving_the_folder_takes_everything_and_the_app_carries_on() {
         assert!(!old.0.exists());
     })
 }
+
+#[test]
+fn missing_collections_are_named_until_the_warning_is_hidden() {
+    on_stage(|s| {
+        let w = World::new();
+        fs::write(w.at("home/.assembly64/persistent/artifacts.json"), r#"[{"name":"CSDB-games","absoluteInstallationPath":"Games"},{"name":"CSDB-demos","absoluteInstallationPath":"Demos"}]"#).unwrap();
+        super::touch(&w.at("lib"), ".db/CSDB-demos_db.json");
+        fs::write(w.at("lib/.db/CSDB-demos_db.json"), r#"["5.1.1"]"#).unwrap();
+        let v = w.open(Csdb::default());
+        s.until("the warning", || v.window.get_missing().contains("CSDB-demos"));
+        v.window.invoke_hide_missing();
+        assert_eq!(v.window.get_missing(), "");
+        let v = w.open(Csdb::default());
+        s.until("the first look is over", || !shown(&v).is_empty());
+        assert_eq!(v.window.get_missing(), "");
+    })
+}

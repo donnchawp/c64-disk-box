@@ -1,5 +1,5 @@
 //! The window: shows what the store knows and passes slow work to the worker.
-use crate::{capture::day, csdb::{all_remembered, contact, page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, library::{self, Library}, model::*, note, place::{self, Place}, saves, shelf::{self, What}, sides::{is_disk, sides}, store::Store, vice::{self, Monitor, Setup, Vice}, worker::{Ask, Keeper, News}};
+use crate::{capture::day, csdb::{all_remembered, contact, page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, library::{self, Library}, model::*, note, place::{self, Place}, saves, shelf::{self, What}, sides::{is_disk, sides}, store::Store, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News}};
 use anyhow::{Context, Result};
 use slint::{ComponentHandle, Image, Model, ModelNotify, ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, rc::{Rc, Weak}, sync::{atomic::{AtomicU16, Ordering}, mpsc::{channel, Sender}, Arc}, time::{Duration, Instant, SystemTime}};
@@ -54,6 +54,8 @@ pub struct View {
     ordering: RefCell<Option<Release>>,
     new_setup: RefCell<Setup>,
     timers: RefCell<Vec<Timer>>,
+    /// Collections the warning is about.
+    missing: RefCell<Vec<String>>,
 }
 
 /// Which group a row belongs to, and which of its cards it holds. A heading holds none.
@@ -131,7 +133,7 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
         pictures: RefCell::default(), clock: Cell::default(), asked: RefCell::default(), wanted: RefCell::default(), picks: RefCell::default(),
         in_box: Rows::new(Page::Box, me), in_party: Rows::new(Page::Tiles, me), versions: Rows::new(Page::Versions, me),
         filter: RefCell::new(Filter { recent: true, ..Default::default() }),
-        running: RefCell::default(), port: Arc::default(), order: RefCell::default(), ordering: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), store,
+        running: RefCell::default(), port: Arc::default(), order: RefCell::default(), ordering: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), missing: RefCell::default(), store,
     });
     VIEW.with(|x| *x.borrow_mut() = Rc::downgrade(&v));
     v.connect();
@@ -210,6 +212,7 @@ impl View {
         on!(on_fix_disks, |v| v.fix_disks());
         on!(on_toggle_disk, |v, i| v.toggle_disk(i as usize));
         on!(on_save_disks, |v, automatic| v.save_disks(automatic));
+        on!(on_hide_missing, |v| if hide_missing(&v.store, &v.missing.borrow()).is_ok() { v.window.set_missing("".into()) });
         on!(on_open_settings, |v| { v.window.set_settings_message("".into()); v.window.set_email_message("".into()); v.go(Page::Settings) });
         on!(on_save_email, |v, t| match set_contact(&v.store, &t) {
             Ok(()) => { v.asked.borrow_mut().clear(); v.window.set_email(contact(&v.store).unwrap_or_default().into()); v.window.set_email_message("Saved".into()) }
@@ -268,6 +271,12 @@ impl View {
                     Err(e) => self.window.set_settings_message(e.into()),
                 }
                 self.show_setups()
+            }
+            News::Missing(names) => {
+                let more = names.len().saturating_sub(4);
+                let shown = names.iter().take(4).cloned().collect::<Vec<_>>().join(", ") + &if more > 0 { format!(" and {more} more") } else { String::new() };
+                self.window.set_missing(shown.into());
+                *self.missing.borrow_mut() = names
             }
             News::Shelf => self.show_shelf_again(),
             News::Updating(on) => self.window.set_updating(on),
