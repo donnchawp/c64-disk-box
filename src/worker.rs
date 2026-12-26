@@ -1,0 +1,201 @@
+//! Everything slow: watching for updates, making discs and asking CSDb.
+use crate::{capture::{day, read_zip, Captured}, csdb::{remembered, screenshot_name, Csdb, Fetch}, discs::{competitions, make_disc, Disc, Rng, Source}, library::{new_titles, Library, Snapshot, GAMES}, model::{Details, Entry, Release}, party::{entrants, Entrant}, place::{self, Place}, store::{version_number, Store}};
+use anyhow::{bail, Context, Result};
+use std::{collections::{HashMap, HashSet, VecDeque}, fs, path::PathBuf, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
+
+/// An update is finished once nothing new has arrived for this long.
+const QUIET: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum News {
+    Updating(bool),
+    /// The first look for updates is over.
+    Checked,
+    /// A disc was made or changed.
+    Disc(String),
+    /// The boxes have changed.
+    Shelf,
+    /// Something new is known about this release.
+    Looked(String),
+    Party(String, Vec<(String, Vec<Entrant>)>),
+    Moved { from: Place, to: Result<Place, String> },
+}
+
+pub enum Ask {
+    Another(String),
+    /// Releases that have just come on screen; these go first.
+    Show(Vec<Release>),
+    Party { version: String, name: String },
+    Library(Library),
+    /// Copies everything to another folder and carries on there.
+    Move { home: PathBuf, from: Place, to: Place },
+}
+
+pub struct Keeper<F: Fetch> {
+    pub store: Store,
+    pub library: Option<Library>,
+    pub csdb: Csdb<F>,
+    pub updates: PathBuf,
+    pub pictures: PathBuf,
+    read: HashMap<PathBuf, (SystemTime, u64)>,
+    updating: bool,
+    /// The library should be checked for lists that were missed.
+    recheck: bool,
+}
+
+impl<F: Fetch> Keeper<F> {
+    pub fn new(store: Store, library: Option<Library>, csdb: Csdb<F>, updates: PathBuf, pictures: PathBuf) -> Self {
+        Keeper { store, library, csdb, updates, pictures, read: HashMap::new(), updating: false, recheck: true }
+    }
+
+    /// Checks for updates. Called every few seconds.
+    pub fn look(&mut self, now: SystemTime) -> Vec<News> {
+        let mut news = vec![];
+        let zips: Vec<_> = fs::read_dir(&self.updates).into_iter().flatten().flatten().map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "zip"))
+            .filter_map(|p| { let m = p.metadata().ok()?; Some((p, m.modified().ok()?, m.len())) }).collect();
+        for (p, when, size) in &zips {
+            if self.read.get(p) == Some(&(*when, *size)) { continue }
+            // A zip still being written fails here and is tried again next time.
+            let Ok(found) = read_zip(p) else { continue };
+            if found.is_none_or(|c| self.store.add(&c).is_ok()) { self.read.insert(p.clone(), (*when, *size)); self.recheck = true }
+        }
+        let updating = zips.iter().any(|(_, when, _)| now.duration_since(*when).unwrap_or_default() < QUIET);
+        if updating != self.updating { self.updating = updating; news.push(News::Updating(updating)) }
+        if updating || !self.library.as_ref().is_some_and(|l| l.connected()) { return news }
+
+        let recheck = std::mem::take(&mut self.recheck);
+        if recheck { self.recover() }
+        let has_disc = |s: &Store, v: &str| s.get::<Disc>("disc", v).is_some();
+        let versions = self.store.versions();
+        if let Some((newest, _)) = versions.first() {
+            for (old, _) in versions[1..].iter().filter(|(v, _)| !has_disc(&self.store, v)) { let _ = self.store.fold(old, newest); }
+            if !has_disc(&self.store, newest) { if self.make(newest).is_ok() { news.push(News::Disc(newest.clone())) } }
+            // Lists can arrive after the disc was made.
+            else if recheck && self.find_parties(newest) { news.push(News::Shelf) }
+        }
+        if recheck { self.remember_games() }
+        news
+    }
+
+    /// Finds what the newest update brought when Assembly64 has already deleted its lists.
+    fn recover(&mut self) {
+        let Some(lib) = &self.library else { return };
+        let installed: Vec<(String, String, SystemTime)> = lib.folders.keys().filter_map(|c| lib.installed(c).map(|(v, t)| (c.clone(), v, t))).collect();
+        let Some(newest) = installed.iter().map(|i| i.1.clone()).max_by_key(|v| version_number(v)) else { return };
+        for (collection, _, when) in installed.iter().filter(|i| i.1 == newest) {
+            if self.store.has_list(&newest, collection) { continue }
+            if let Some(c) = lib.list_from_library(collection) { let _ = self.store.add(&c); continue }
+            if collection != GAMES { continue }
+            // Games leave no list behind, so compare with what was there last time.
+            let Some((before, old)) = self.store.get::<(String, Snapshot)>("games", "last") else { continue };
+            if before == newest { continue }
+            let entries: Vec<Entry> = new_titles(&old, &lib.games_snapshot()).into_iter().flat_map(|(range, title)| {
+                lib.game_groups(&range, &title).into_iter().map(|g| Entry { version: newest.clone(), collection: GAMES.into(), path: format!("{title}/{g}"), id: None, name: title.clone(), group: g, year: 0 }).collect::<Vec<_>>()
+            }).collect();
+            let _ = self.store.add(&Captured { version: newest.clone(), collection: GAMES.into(), seen: day(*when), entries });
+        }
+    }
+
+    fn remember_games(&mut self) {
+        let Some(lib) = &self.library else { return };
+        let Some((version, _)) = lib.installed(GAMES) else { return };
+        if self.store.get::<(String, Snapshot)>("games", "last").is_some_and(|(v, _)| v == version) { return }
+        let _ = self.store.put("games", "last", &(version, lib.games_snapshot()));
+    }
+
+    /// Notes which competitions get a disc, and says whether that has changed.
+    fn find_parties(&self, version: &str) -> bool {
+        let found = competitions(&self.store.releases(version));
+        self.store.get::<Vec<String>>("parties", version).unwrap_or_default() != found && self.store.put("parties", version, &found).is_ok()
+    }
+
+    /// Makes a disc, or another one from the same update.
+    pub fn make(&mut self, version: &str) -> Result<()> {
+        let connected = |k: &Self| k.library.as_ref().is_some_and(|l| l.connected());
+        if !connected(self) { bail!("the library isn't connected") }
+        let all = self.store.releases(version);
+        let today = self.store.versions().into_iter().find(|v| v.0 == version).context("no such update")?.1;
+        let liked: HashSet<String> = self.store.all::<bool>("liked").into_iter().map(|l| l.0).collect();
+        let seen = self.store.get::<Disc>("disc", version).unwrap_or_default().seen;
+        let mut rng = Rng(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1));
+        let disc = make_disc(&all, &liked, &seen, self, &today, &mut rng);
+        // If the drive went away meanwhile, everything looked empty.
+        if !connected(self) { bail!("the library isn't connected") }
+        self.find_parties(version);
+        self.store.put("disc", version, &disc)
+    }
+
+    /// Runs one CSDb request, if CSDb can be asked just now.
+    fn try_csdb<T>(&mut self, ask: impl FnOnce(&mut Csdb<F>, &Store) -> Result<T>) -> Option<T> { ask(&mut self.csdb, &self.store).ok() }
+
+    /// Finds the picture and details for a release on screen.
+    fn show(&mut self, r: &Release) {
+        let empty = !self.has_files(r);
+        if self.library.as_ref().is_some_and(|l| l.connected()) { let _ = self.store.put("empty", &r.key, &empty); }
+        let Some(id) = r.id else { return };
+        // Competition results may already include the picture's address, but not the rating or whether AI was used.
+        let known = self.details(id).and_then(|d| d.image_url);
+        let url = known.or_else(|| self.store.get("picture", &id.to_string()));
+        let Some((url, name)) = url.and_then(|u| screenshot_name(&u).map(|n| (u, n))) else { return };
+        let file = self.pictures.join(&name);
+        // A picture that couldn't be read is tried again another day.
+        let today = day(SystemTime::now());
+        if file.is_file() || self.store.get::<String>("bad picture", &name).is_some_and(|d| d == today) { return }
+        let got = self.csdb.screenshot(&self.store, &url);
+        if got.as_ref().is_err_and(|e| e.to_string().starts_with("not a picture")) { let _ = self.store.put("bad picture", &name, &today); }
+        if let Ok(b) = got {
+            let _ = fs::create_dir_all(&self.pictures);
+            let part = file.with_extension("part");
+            if fs::write(&part, b).is_ok() { let _ = fs::rename(part, file); }
+        }
+    }
+
+    fn party(&mut self, version: &str, name: &str) -> Vec<(String, Vec<Entrant>)> {
+        let new: Vec<Release> = self.store.releases(version).into_iter().filter(|r| r.party().is_some_and(|p| p.name == name)).collect();
+        let known: Option<u32> = self.store.get("party", name);
+        let event = known.or_else(|| new.iter().filter_map(|r| r.id).take(3).find_map(|id| self.try_csdb(|c, s| c.release(s, id))?.1))
+            .and_then(|id| self.try_csdb(|c, s| c.event(s, id)));
+        if let Some(e) = &event {
+            let _ = self.store.put("party", name, &e.id);
+            for x in &e.entries { if let Some(u) = &x.image_url { let _ = self.store.put("picture", &x.id.to_string(), u); } }
+        }
+        self.library.as_ref().map(|l| entrants(name, event.as_ref(), &new, l)).unwrap_or_default()
+    }
+
+    /// Works until the window closes. CSDb is only asked about what is viewed, never the whole update.
+    pub fn run(mut self, asks: Receiver<Ask>, tell: impl Fn(News)) {
+        let mut show: VecDeque<Release> = VecDeque::new();
+        let mut looked: Option<Instant> = None;
+        loop {
+            if looked.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+                self.look(SystemTime::now()).into_iter().for_each(&tell);
+                if looked.is_none() { tell(News::Checked) }
+                looked = Some(Instant::now());
+            }
+            match asks.recv_timeout(if show.is_empty() { Duration::from_secs(5) } else { Duration::ZERO }) {
+                Ok(Ask::Show(r)) => { for x in r.into_iter().rev() { show.push_front(x) } show.truncate(40) }
+                Ok(Ask::Another(v)) => { let _ = self.make(&v); tell(News::Disc(v)) }
+                Ok(Ask::Party { version, name }) => { let p = self.party(&version, &name); tell(News::Party(name, p)) }
+                Ok(Ask::Library(l)) => { self.library = Some(l); self.recheck = true; looked = None }
+                Ok(Ask::Move { home, from, to }) => {
+                    let done = place::copy(&self.store, &from, &to).and_then(|_| self.store.reopen(&to.db())).and_then(|_| place::remember(&home, &to));
+                    let to = match done {
+                        Ok(()) => { self.pictures = to.pictures(); Ok(to) }
+                        Err(e) => { let _ = self.store.reopen(&from.db()); Err(format!("Nothing was moved: {e}")) }
+                    };
+                    tell(News::Moved { from, to })
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => if let Some(r) = show.pop_front() { self.show(&r); tell(News::Looked(r.key)) }
+            }
+        }
+    }
+}
+
+impl<F: Fetch> Source for Keeper<F> {
+    fn details(&mut self, id: u32) -> Option<Details> {
+        self.try_csdb(|c, s| c.release(s, id)).map(|r| r.0).or_else(|| remembered(&self.store, id))
+    }
+    fn has_files(&mut self, r: &Release) -> bool { self.library.as_ref().is_some_and(|l| !l.files(r).is_empty()) }
+}

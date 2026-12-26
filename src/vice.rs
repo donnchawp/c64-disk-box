@@ -1,0 +1,204 @@
+//! Starts VICE with a chosen setup, and talks to it while it runs.
+use crate::{model::Kind, sides::extension, store::Store};
+use anyhow::{bail, Context, Result};
+use regex::bytes::Regex;
+use serde::{Deserialize, Serialize};
+use std::{ffi::OsString, fs, io::{Read, Write}, net::{TcpListener, TcpStream}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{atomic::{AtomicI32, AtomicU16, Ordering}, LazyLock}, time::{Duration, Instant}};
+
+/// A way of running VICE.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Setup {
+    pub name: String,
+    /// Replaces the saved VICE settings. Without one, a standard C64 is used.
+    pub config: Option<PathBuf>,
+    pub cartridge: Option<PathBuf>,
+    /// Use VICE exactly as the user has saved it.
+    pub own: bool,
+}
+
+const OWN: &str = "My VICE";
+const STOCK: &str = "Standard C64";
+
+/// The two that always exist, then the user's own.
+pub fn setups(s: &Store) -> Vec<Setup> {
+    let mut all = vec![Setup { name: STOCK.into(), ..Default::default() }, Setup { name: OWN.into(), own: true, ..Default::default() }];
+    all.extend(s.all::<Setup>("setup").into_iter().map(|x| x.1));
+    all
+}
+pub fn add_setup(s: &Store, new: &Setup) -> Result<()> {
+    if new.name.trim().is_empty() { bail!("Give the setup a name") }
+    if setups(s).iter().any(|x| x.name.eq_ignore_ascii_case(&new.name)) { bail!("There is already a setup called {}", new.name) }
+    s.put("setup", &new.name, new)
+}
+pub fn remove_setup(s: &Store, name: &str) -> Result<()> { s.remove("setup", name) }
+pub fn choose_for_kind(s: &Store, kind: Kind, name: &str) -> Result<()> { s.put("kind setup", kind.label(), &name) }
+pub fn choose_for_release(s: &Store, key: &str, name: &str) -> Result<()> { s.put("release setup", key, &name) }
+
+/// The release's own choice, or its kind's, or a standard C64.
+pub fn setup_for(s: &Store, key: &str, kind: Kind) -> Setup {
+    let all = setups(s);
+    [("release setup", key), ("kind setup", kind.label())].iter().filter_map(|(space, k)| s.get::<String>(space, k))
+        .find_map(|n| all.iter().find(|x| x.name == n).cloned()).unwrap_or_else(|| all[0].clone())
+}
+
+/// Stock settings: anything not named here is VICE's default.
+pub const STANDARD: &str = "[Version]\nConfigVersion=3.9\n\n[C64SC]\nSaveResourcesOnExit=0\nConfirmOnExit=0\n";
+
+pub struct Start<'a> { pub setup: &'a Setup, pub file: &'a Path, pub port: u16, pub standard: &'a Path, pub flip_list: Option<&'a Path> }
+
+pub fn program(file: &Path) -> &'static str { if extension(file) == "sid" { "vsid" } else { "x64sc" } }
+
+pub fn arguments(s: &Start) -> Vec<OsString> {
+    let tune = program(s.file) == "vsid";
+    let mut a: Vec<OsString> = vec![];
+    // VICE ignores -config unless it comes first.
+    if !tune && !s.setup.own { a.extend(["-config".into(), s.setup.config.as_deref().unwrap_or(s.standard).into()]) }
+    // Never let VICE save our options into the user's settings.
+    a.push("+saveres".into());
+    if tune { a.push(s.file.into()); return a }
+    let mut add = |flag: &str, value: &Path| { a.push(flag.into()); a.push(value.into()) };
+    let cartridge_game = extension(s.file) == "crt";
+    if let Some(c) = s.setup.cartridge.as_deref().filter(|_| !cartridge_game) { add("-cartcrt", c) }
+    if let Some(f) = s.flip_list { add("-flipname", f) }
+    add(if cartridge_game { "-cartcrt" } else { "-autostart" }, s.file);
+    a.extend(["-remotemonitor".into(), "-remotemonitoraddress".into(), format!("ip4://127.0.0.1:{}", s.port).into()]);
+    a
+}
+
+/// Lets VICE's own next-disk shortcut work.
+pub fn flip_list(sides: &[PathBuf]) -> String {
+    let files: String = sides.iter().map(|s| format!("{}\n", s.display())).collect();
+    format!("# Vice fliplist file\n\nUNIT 8\n{files}")
+}
+
+/// Whether the setup puts a cartridge in, directly or through its config file.
+pub fn has_cartridge(s: &Setup) -> bool {
+    let set = |t: String| t.lines().any(|l| l.strip_prefix("CartridgeFile=").is_some_and(|v| !v.trim_matches(['"', ' ']).is_empty()));
+    s.cartridge.is_some() || s.config.as_ref().and_then(|c| fs::read_to_string(c).ok()).is_some_and(set)
+}
+
+/// VICE's monitor, on a port only this computer can reach.
+pub struct Monitor(pub u16);
+impl Monitor {
+    /// Sends one command, then lets the C64 carry on.
+    fn ask(&self, command: &str) -> Result<String> {
+        let mut s = TcpStream::connect_timeout(&([127, 0, 0, 1], self.0).into(), Duration::from_secs(1)).context("VICE isn't answering")?;
+        s.set_read_timeout(Some(Duration::from_millis(250)))?;
+        s.write_all(format!("{command}\n").as_bytes())?;
+        let reply = prompt(&mut s);
+        s.write_all(b"x\n")?;
+        // VICE may greet with a prompt first, and then the reply comes after it.
+        Ok(reply + &prompt(&mut s))
+    }
+    pub fn insert(&self, disk: &Path) -> Result<()> {
+        let name = disk.to_str().context("VICE can't read this file name")?;
+        if name.contains(['"', '\n']) { bail!("VICE can't swap to a file with a quotation mark in its name") }
+        self.ask(&format!("attach \"{name}\" 8")).map(drop)
+    }
+    /// VICE only finishes writing a save when the disk comes out.
+    pub fn eject(&self) -> Result<()> { self.ask("detach 8").map(drop) }
+    /// Whether LOAD has finished: READY appears below LOADING on the screen.
+    pub fn loaded(&self) -> Result<bool> {
+        let screen = self.ask("sc")?.to_lowercase();
+        Ok(screen.rsplit_once("loading").is_some_and(|(_, after)| after.contains("ready.")))
+    }
+    pub fn type_run(&self) -> Result<()> { self.ask("keybuf run\\x0d").map(drop) }
+}
+
+/// Such as "(C:$e5cf) ". A bracket alone won't do: screens have those too.
+static PROMPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(C:\$[0-9a-fA-F]{4}\) $").unwrap());
+
+/// Reads until VICE shows its prompt or goes quiet.
+fn prompt(s: &mut TcpStream) -> String {
+    let (mut all, mut b) = (vec![], [0; 4096]);
+    while let Ok(n) = s.read(&mut b) {
+        all.extend_from_slice(&b[..n]);
+        if n == 0 || PROMPT.is_match(&all) { break }
+    }
+    String::from_utf8_lossy(&all).into_owned()
+}
+
+/// The VICE now running, or 0. Quitting from the Mac's menu skips normal tidying up, so it is also closed at exit.
+static RUNNING: AtomicI32 = AtomicI32::new(0);
+static PORT: AtomicU16 = AtomicU16::new(0);
+#[cfg(unix)]
+unsafe extern "C" {
+    fn atexit(f: extern "C" fn()) -> i32;
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+#[cfg(unix)]
+extern "C" fn close_running() {
+    let pid = RUNNING.swap(0, Ordering::SeqCst);
+    if pid > 1 { let _ = Monitor(PORT.load(Ordering::SeqCst)).eject(); }
+    if pid > 1 { unsafe { kill(-pid, 15) }; }
+}
+
+/// A VICE this app started.
+pub struct Vice { child: Child, pub port: u16 }
+impl Vice {
+    /// Only if a newer VICE hasn't taken its place.
+    fn forget(&self) { let _ = RUNNING.compare_exchange(self.child.id() as i32, 0, Ordering::SeqCst, Ordering::SeqCst); }
+    pub fn start(bin: &Path, setup: &Setup, file: &Path, sides: &[PathBuf], dir: &Path) -> Result<Vice> {
+        let (standard, flips) = (dir.join("standard.ini"), dir.join("disks.vfl"));
+        fs::create_dir_all(dir)?;
+        fs::write(&standard, STANDARD)?;
+        fs::write(&flips, flip_list(sides))?;
+        for f in [&setup.config, &setup.cartridge].into_iter().flatten() {
+            if !f.is_file() { bail!("{} needs {}, which isn't there", setup.name, f.display()) }
+        }
+        let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        let mut c = Command::new(bin.join(program(file)));
+        c.args(arguments(&Start { setup, file, port, standard: &standard, flip_list: (sides.len() > 1).then_some(&flips) }));
+        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // VICE on the Mac starts through a script, so keep them together to stop both.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        let child = c.spawn().context("VICE didn't start")?;
+        PORT.store(port, Ordering::SeqCst);
+        RUNNING.store(child.id() as i32, Ordering::SeqCst);
+        #[cfg(unix)]
+        {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| { unsafe { atexit(close_running) }; });
+        }
+        Ok(Vice { child, port })
+    }
+    pub fn has_quit(&mut self) -> bool {
+        let quit = !matches!(self.child.try_wait(), Ok(None));
+        if quit { self.forget() }
+        quit
+    }
+}
+impl Drop for Vice {
+    fn drop(&mut self) {
+        self.forget();
+        if self.has_quit() { return }
+        let _ = Monitor(self.port).eject();
+        #[cfg(unix)]
+        {
+            // The whole group: the launcher script and the VICE inside it.
+            let group = -(self.child.id() as i32);
+            unsafe { kill(group, 15) };
+            let asked = Instant::now();
+            while asked.elapsed() < Duration::from_secs(2) {
+                let _ = self.child.try_wait();
+                if unsafe { kill(group, 0) } != 0 { return }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            unsafe { kill(group, 9) };
+        }
+        #[cfg(not(unix))]
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The folder with x64sc and vsid in it.
+pub fn find(home: &Path) -> Option<PathBuf> {
+    let known = fs::read_to_string(home.join(".assembly64/db/emulators.json")).ok()
+        .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok()).unwrap_or_default();
+    let from_a64 = known.iter().filter_map(|e| Some(Path::new(e.get("path")?.as_str()?).parent()?.join("bin")));
+    let apps = fs::read_dir("/Applications").into_iter().flatten().flatten()
+        .filter(|e| e.file_name().to_string_lossy().to_lowercase().starts_with("vice")).map(|e| e.path().join("bin"));
+    from_a64.chain(apps).chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from)).find(|d| d.join("x64sc").is_file())
+}

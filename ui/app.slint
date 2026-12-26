@@ -1,0 +1,294 @@
+import { Palette, ScrollView, ListView, LineEdit, ComboBox } from "std-widgets.slint";
+import { Tile, Row, Disk, DiskBox, C, Do, Btn, Mark, Pick, TileView, BoxView, BarMenu, Link } from "parts.slint";
+export { Do }
+export struct SetupRow { name: string, about: string, fixed: bool }
+export struct KindRow { kind: string, setup: string }
+export struct FileRow { name: string, disk: int }
+export enum Page { mixed, box, tiles, versions, settings, disks, empty }
+
+component Chip inherits Rectangle {
+    in property <string> text; in property <bool> on; callback clicked;
+    height: 28px; width: c.preferred-width + 20px; border-radius: 4px;
+    background: on ? C.blue : t.has-hover ? #4a455f : #35304a;
+    accessible-role: button; accessible-label: text; accessible-action-default => { root.clicked(); }
+    c := Text { text: root.text; color: white; font-size: 13px; }
+    t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Tiles inherits ListView {
+    in property <[Row]> rows;
+    in property <int> stamp;
+    changed stamp => { self.content-y = 0; }
+    for r in rows: Rectangle {
+        height: r.header != "" ? 46px : 206px;
+        if r.header != "": Text { x: 32px; y: 14px; text: r.header; font-size: 18px; font-weight: 700; color: C.ink; }
+        for t[i] in r.tiles: TileView { x: 32px + i * 212px; y: 0; tile: t; }
+    }
+}
+component Heading inherits Text { font-size: 30px; font-weight: 700; color: C.ink; overflow: elide; vertical-alignment: center; }
+component Head2 inherits Text { font-size: 18px; font-weight: 700; color: C.ink; }
+component Plain inherits Text { font-size: 14px; color: C.quiet; wrap: word-wrap; }
+
+export component App inherits Window {
+    title: "C64 Disk Box";
+    preferred-width: 1200px; preferred-height: 860px; min-width: 780px; min-height: 480px;
+    background: C.desk;
+
+    in-out property <Page> page: Page.empty;
+    in property <[DiskBox]> boxes;
+    in-out property <string> open-box;
+    in property <string> selected;
+    in property <bool> updating;
+    in-out property <string> shelf-search;
+
+    in property <string> heading;
+    in property <string> summary;
+    in property <bool> disc-starred;
+    in property <bool> can-star;
+    in property <bool> party-on-csdb;
+    callback visit-party();
+    in property <bool> kept;
+    in property <[Tile]> picks;
+    in property <image> note;
+    in property <string> note-text;
+
+    in property <[Row]> box-rows;
+    in property <[Row]> tile-rows;
+    in property <[Row]> version-rows;
+    in property <string> versions-heading;
+    in property <[string]> kinds;
+    in property <int> kind;
+    in property <bool> recent: true;
+    in property <bool> hide-ai;
+    in property <string> box-summary;
+
+    in property <string> status;
+    in property <bool> playing;
+    in property <[string]> disks;
+    in property <[string]> files;
+    in property <int> file-index;
+    in property <string> setup;
+    in property <bool> can-type-run;
+    in property <bool> can-fix;
+    in property <string> file-name;
+    in property <bool> busy;
+    in property <string> email;
+    in property <string> email-message;
+    in property <int> box-stamp;
+    in property <int> tile-stamp;
+
+    in property <[SetupRow]> setup-rows;
+    in property <[KindRow]> kind-rows;
+    in property <string> library-place;
+    in property <string> vice-place;
+    in property <string> our-place;
+    in property <bool> moving;
+    in property <string> new-config;
+    in property <string> new-cartridge;
+    in property <string> settings-message;
+    in property <[FileRow]> disk-files;
+
+    callback search-shelf(string);
+    callback open(string);
+    callback back();
+    callback another();
+    callback star-disc();
+    callback open-box-page();
+    callback set-filter(int, bool, bool);
+    callback search-box(string);
+    callback cols-changed(int);
+    callback play-file(int);
+    callback play-setup(string);
+    callback type-run();
+    callback close-vice();
+    callback fix-disks();
+    callback toggle-disk(int);
+    callback save-disks(bool);
+    callback open-settings();
+    callback save-email(string);
+    callback choose-library();
+    callback choose-vice();
+    callback choose-place();
+    callback choose-config();
+    callback choose-cartridge();
+    callback add-setup(string) -> bool;
+    callback remove-setup(string);
+    callback kind-setup(string, string);
+
+    out property <int> cols: max(1, floor((main.width - 44px) / 212px));
+    // The app has its own colours, so text boxes must not follow dark mode.
+    init => { Palette.color-scheme = ColorScheme.light; }
+    changed cols => { root.cols-changed(cols); }
+
+    HorizontalLayout {
+        Rectangle {
+            width: 220px; background: C.case;
+            Rectangle { x: parent.width - 1px; width: 1px; background: C.case-dark; }
+            VerticalLayout {
+                padding-top: 12px; padding-bottom: 10px; spacing: 6px;
+                HorizontalLayout { padding-left: 12px; padding-right: 14px; LineEdit { text <=> root.shelf-search; placeholder-text: "Find a disk"; edited(t) => { root.search-shelf(t); } } }
+                if updating: Text { x: 14px; width: 190px; text: "Assembly64 is still updating. Your new disk will be ready when it finishes."; color: C.ink; font-size: 12px; wrap: word-wrap; }
+                ScrollView {
+                    content-width: self.visible-width; content-height: shelf.preferred-height;
+                    shelf := VerticalLayout {
+                        alignment: start; spacing: 2px;
+                        for b in boxes: BoxView {
+                            box: b; open: b.name == root.open-box; selected: root.selected;
+                            toggle => { root.open-box = root.open-box == b.name ? "" : b.name; }
+                            pick(id) => { root.open(id); }
+                        }
+                    }
+                }
+                HorizontalLayout { padding-left: 12px; padding-right: 14px; Btn { strong: false; text: "Settings"; clicked => { root.open-settings(); } } }
+            }
+        }
+        VerticalLayout {
+            main := Rectangle {
+                clip: true;
+                if page == Page.mixed: ScrollView {
+                    content-width: max(self.visible-width, 956px); content-height: mv.preferred-height;
+                    mv := VerticalLayout {
+                        padding: 32px; spacing: 24px; alignment: start;
+                        HorizontalLayout {
+                            width: 892px; spacing: 10px;
+                            Heading { text: heading; }
+                            VerticalLayout { alignment: center; Mark { shape: "★"; on: disc-starred; lit: #c08a00; label: "Favourite this disk"; clicked => { root.star-disc(); } } }
+                            Rectangle { horizontal-stretch: 1; }
+                            Btn { strong: false; text: "Open the whole box"; clicked => { root.open-box-page(); } }
+                            if !kept: Btn { strong: false; enabled: !busy; text: busy ? "Making a disk…" : "Make me another disk"; clicked => { root.another(); } }
+                        }
+                        if email == "": Rectangle {
+                            width: 892px; height: 50px; border-radius: 5px; background: #dfe3f5;
+                            HorizontalLayout { padding-left: 14px; padding-right: 8px; spacing: 10px; Text { text: "Screenshots, ratings and dates come from CSDb, which asks for your e-mail address."; color: C.ink; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; } VerticalLayout { alignment: center; Btn { text: "Add it"; clicked => { root.open-settings(); } } } }
+                        }
+                        HorizontalLayout {
+                            spacing: 28px; alignment: start;
+                            VerticalLayout {
+                                spacing: 24px; alignment: start;
+                                if picks.length > 0: Pick { big: true; shot-width: 576px; tile: picks[0]; }
+                                if note.width > 0: Image { source: note; width: 576px; height: 576px * note.height / max(1, note.width); image-rendering: pixelated; accessible-label: note-text; }
+                                if note.width == 0: Plain { width: 576px; text: note-text; }
+                            }
+                            VerticalLayout {
+                                alignment: start;
+                                for p[i] in picks: VerticalLayout { padding-bottom: i > 0 ? 24px : 0px; if i > 0: Pick { shot-width: 288px; tile: p; } }
+                            }
+                        }
+                    }
+                }
+                // These stay alive, so going back returns to the same spot.
+                VerticalLayout {
+                    visible: page == Page.box; width: 100%; height: 100%;
+                    VerticalLayout {
+                        padding: 32px; padding-bottom: 14px; spacing: 12px; vertical-stretch: 0;
+                        HorizontalLayout { spacing: 12px; Btn { strong: false; text: "Back"; clicked => { root.back(); } } Heading { text: heading; horizontal-stretch: 1; } LineEdit { width: 220px; placeholder-text: "Title or group"; edited(t) => { root.search-box(t); } } }
+                        HorizontalLayout {
+                            spacing: 6px; alignment: start;
+                            for k[i] in kinds: Btn { height: 28px; pad: 10px; strong: false; on: i == kind; text: k; clicked => { root.set-filter(i, recent, hide-ai); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px; alignment: start;
+                            Btn { height: 28px; pad: 10px; strong: false; on: recent; text: "Last twelve months"; clicked => { root.set-filter(kind, !recent, hide-ai); } }
+                            Btn { height: 28px; pad: 10px; strong: false; on: hide-ai; text: "Hide AI content"; clicked => { root.set-filter(kind, recent, !hide-ai); } }
+                            Plain { text: "  " + box-summary; vertical-alignment: center; }
+                        }
+                    }
+                    Tiles { rows: box-rows; stamp: box-stamp; }
+                }
+                VerticalLayout {
+                    visible: page == Page.tiles; width: 100%; height: 100%;
+                    VerticalLayout {
+                        padding: 32px; padding-bottom: 10px; spacing: 4px; vertical-stretch: 0;
+                        HorizontalLayout { spacing: 10px; alignment: start; Heading { text: heading; } if can-star: VerticalLayout { alignment: center; Mark { shape: "★"; on: disc-starred; lit: #c08a00; label: "Favourite this disk"; clicked => { root.star-disc(); } } } if party-on-csdb: VerticalLayout { alignment: center; Link { label: "Open " + heading + " on CSDb"; clicked => { root.visit-party(); } } } }
+                        Plain { text: summary; }
+                    }
+                    Tiles { rows: tile-rows; stamp: tile-stamp; }
+                }
+                VerticalLayout {
+                    visible: page == Page.versions; width: 100%; height: 100%;
+                    HorizontalLayout { padding: 32px; padding-bottom: 18px; spacing: 12px; vertical-stretch: 0; Btn { strong: false; text: "Back"; clicked => { root.back(); } } Heading { text: versions-heading; horizontal-stretch: 1; } }
+                    Tiles { rows: version-rows; }
+                }
+                if page == Page.empty: VerticalLayout {
+                    padding: 60px; spacing: 14px; alignment: center;
+                    Heading { text: heading; horizontal-alignment: center; }
+                    Plain { text: summary; horizontal-alignment: center; }
+                }
+                if page == Page.disks: ScrollView {
+                    content-width: self.visible-width; content-height: dv.preferred-height;
+                    dv := VerticalLayout {
+                        padding: 32px; spacing: 10px; alignment: start;
+                        Heading { text: "Put the disks in order"; }
+                        Plain { text: "Click the disk to start with, then the others in turn. Click one again to leave it out."; }
+                        for f[i] in disk-files: Rectangle {
+                            height: 38px; border-radius: 5px; background: f.disk > 0 ? #dfe3f5 : white; border-width: 1px; border-color: C.line;
+                            HorizontalLayout { padding-left: 12px; padding-right: 12px; spacing: 14px; Text { width: 60px; text: f.disk > 0 ? "Disk " + f.disk : ""; color: C.blue; font-weight: 700; font-size: 14px; vertical-alignment: center; } Text { text: f.name; color: C.ink; font-size: 14px; vertical-alignment: center; overflow: elide; } }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.toggle-disk(i); } }
+                        }
+                        HorizontalLayout { spacing: 8px; alignment: start; padding-top: 8px; Btn { text: "Save order"; clicked => { root.save-disks(false); } } Btn { strong: false; text: "Work it out for me"; clicked => { root.save-disks(true); } } Btn { strong: false; text: "Cancel"; clicked => { root.back(); } } }
+                    }
+                }
+                if page == Page.settings: ScrollView {
+                    content-width: self.visible-width; content-height: sv.preferred-height;
+                    sv := VerticalLayout {
+                        padding: 32px; spacing: 14px; alignment: start;
+                        HorizontalLayout { spacing: 12px; Btn { strong: false; text: "Back"; clicked => { root.back(); } } Heading { text: "Settings"; horizontal-stretch: 1; } }
+                        Head2 { text: "CSDb"; }
+                        Plain { text: "CSDb asks every program for an address where they can reach you. Use the one you registered with. It is sent only to csdb.dk. Without it, there are no screenshots, ratings or exact dates."; }
+                        HorizontalLayout { spacing: 8px; alignment: start; address := LineEdit { width: 300px; text: root.email; placeholder-text: "Your e-mail address"; accepted(t) => { root.save-email(t); } } Btn { text: "Save"; clicked => { root.save-email(address.text); } } Plain { text: email-message; vertical-alignment: center; } }
+                        Rectangle { height: 6px; }
+                        Head2 { text: "Which setup runs what"; }
+                        for k in kind-rows: HorizontalLayout {
+                            spacing: 12px; alignment: start;
+                            Text { width: 100px; text: k.kind; color: C.ink; font-size: 14px; vertical-alignment: center; }
+                            ComboBox { width: 260px; model: Do.setups; current-value: k.setup; selected(v) => { root.kind-setup(k.kind, v); } }
+                        }
+                        Plain { text: "Tunes play in VICE's own SID player."; }
+                        Rectangle { height: 6px; }
+                        Head2 { text: "VICE setups"; }
+                        for s in setup-rows: HorizontalLayout {
+                            spacing: 12px; height: 40px;
+                            VerticalLayout { alignment: center; horizontal-stretch: 1; Text { text: s.name; color: C.ink; font-size: 14px; font-weight: 600; } Text { text: s.about; color: C.quiet; font-size: 12px; overflow: elide; } }
+                            if !s.fixed: VerticalLayout { alignment: center; Btn { strong: false; text: "Remove"; clicked => { root.remove-setup(s.name); } } }
+                        }
+                        Text { text: "Add a setup"; color: C.ink; font-size: 14px; font-weight: 600; }
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            name := LineEdit { width: 200px; placeholder-text: "Name, such as Action Replay"; }
+                            Btn { strong: false; text: new-config == "" ? "Choose config file…" : new-config; clicked => { root.choose-config(); } }
+                            Btn { strong: false; text: new-cartridge == "" ? "Choose cartridge…" : new-cartridge; clicked => { root.choose-cartridge(); } }
+                            Btn { text: "Add"; clicked => { if (root.add-setup(name.text)) { name.text = ""; } } }
+                        }
+                        Plain { text: "Without a config file, a setup starts from a standard C64. If a cartridge shows a menu when it starts, use a version of it that skips the menu."; }
+                        if settings-message != "": Text { text: settings-message; color: #a02c3c; font-size: 14px; }
+                        Rectangle { height: 6px; }
+                        Head2 { text: "Where things are"; }
+                        if settings-message != "": Text { text: settings-message; color: C.blue; font-size: 14px; }
+                        HorizontalLayout { spacing: 12px; Text { width: 100px; text: "Assembly64"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: library-place; horizontal-stretch: 1; vertical-alignment: center; } Btn { strong: false; text: "Change…"; clicked => { root.choose-library(); } } }
+                        HorizontalLayout { spacing: 12px; Text { width: 100px; text: "VICE"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: vice-place; horizontal-stretch: 1; vertical-alignment: center; } Btn { strong: false; text: "Change…"; clicked => { root.choose-vice(); } } }
+                        HorizontalLayout { spacing: 12px; Text { width: 100px; text: "Your disks"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: our-place; horizontal-stretch: 1; vertical-alignment: center; } Btn { strong: false; text: "Change…"; clicked => { root.choose-place(); } } }
+                        Plain { text: "Everything this app keeps is in that folder: your boxes and stars, screenshots, and disks you saved to. Changing it moves them all."; }
+                    }
+                }
+            }
+            if status != "": Rectangle {
+                height: 52px; background: C.ink; clip: true;
+                HorizontalLayout {
+                    padding-left: 32px; padding-right: 20px; spacing: 8px;
+                    Text { text: status; color: white; font-size: 14px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    if can-type-run: VerticalLayout { alignment: center; Btn { height: 28px; pad: 10px; text: "Type RUN"; clicked => { root.type-run(); } } }
+                    for d[i] in disks: VerticalLayout { alignment: center; Chip { text: d; on: i == file-index; clicked => { root.play-file(i); } } }
+                    if files.length > 0: VerticalLayout { alignment: center; BarMenu { items: files; current: file-index < disks.length ? "Other files" : file-name; chosen(i) => { root.play-file(i + disks.length); } } }
+                    if playing && can-fix: VerticalLayout { alignment: center; Chip { text: "Fix disks"; clicked => { root.fix-disks(); } } }
+                    if playing && setup != "": VerticalLayout { alignment: center; BarMenu { width: 150px; items: Do.setups; current: setup; chosen(i) => { root.play-setup(Do.setups[i]); } } }
+                    VerticalLayout { alignment: center; Chip { text: playing ? "Close VICE" : "OK"; clicked => { root.close-vice(); } } }
+                }
+            }
+        }
+    }
+    if moving: Rectangle {
+        background: #211d30d0;
+        TouchArea { }
+        Text { text: "Moving your disks…"; color: white; font-size: 22px; font-weight: 700; }
+    }
+}

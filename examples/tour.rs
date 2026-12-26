@@ -1,0 +1,90 @@
+//! Walks through every page with the real library and saves a picture of each.
+//! Uses its own data folder and only CSDb replies saved earlier, so it never contacts CSDb.
+//! `cargo run --example tour -- OUT_FOLDER SAVED_REPLIES`
+use anyhow::{bail, Context, Result};
+use c64_disk_box::{csdb::{set_contact, Fetch}, store::Store, view::{self, Do, Page, View}};
+use slint::{ComponentHandle, Model};
+use std::{fs, path::{Path, PathBuf}, rc::Rc, time::Duration};
+
+struct Saved(PathBuf);
+impl Fetch for Saved {
+    fn get(&self, url: &str, _: &str) -> Result<Vec<u8>> {
+        for kind in ["release", "event"] {
+            if let Some(id) = url.split(&format!("type={kind}&id=")).nth(1).and_then(|r| r.split('&').next()) { return Ok(fs::read(self.0.join("xml").join(format!("{kind}-{id}.xml")))?) }
+        }
+        let stem = url.rsplit('/').next().and_then(|f| f.split_once('.')).context("no picture")?.0;
+        // Not saved: answer with rubbish, so the app doesn't think CSDb is down.
+        for e in ["raw.gif", "raw.png", "raw.jpg", "png"] { if let Ok(b) = fs::read(self.0.join("img").join(format!("{stem}.{e}"))) { return Ok(b) } }
+        if url.contains("/gfx/") { return Ok(b"missing".to_vec()) }
+        bail!("not saved")
+    }
+}
+impl Saved { fn or_rubbish(self) -> Lenient { Lenient(self) } }
+struct Lenient(Saved);
+impl Fetch for Lenient { fn get(&self, url: &str, c: &str) -> Result<Vec<u8>> { Ok(self.0.get(url, c).unwrap_or_else(|_| b"missing".to_vec())) } }
+
+async fn wait(ms: u64) {
+    let (tell, done) = std::sync::mpsc::channel::<()>();
+    let t = slint::Timer::default();
+    t.start(slint::TimerMode::SingleShot, Duration::from_millis(ms), move || { let _ = tell.send(()); });
+    std::future::poll_fn(move |c| {
+        if done.try_recv().is_ok() { return std::task::Poll::Ready(()) }
+        let w = c.waker().clone();
+        slint::Timer::single_shot(Duration::from_millis(30), move || w.wake());
+        std::task::Poll::Pending
+    }).await;
+    drop(t);
+}
+fn shot(v: &View, out: &Path, name: &str) {
+    match v.window.window().take_snapshot() {
+        Ok(p) => { let _ = image::save_buffer(out.join(format!("{name}.png")), p.as_bytes(), p.width(), p.height(), image::ColorType::Rgba8); println!("saved {name}") }
+        Err(e) => println!("no picture of {name}: {e}"),
+    }
+}
+
+fn main() -> Result<()> {
+    let mut a = std::env::args().skip(1).map(PathBuf::from);
+    let (out, saved) = (a.next().context("where to save?")?, a.next().context("which saved replies?")?);
+    let data = c64_disk_box::place::Place(out.join("data"));
+    let s = Store::open(&data.db())?;
+    set_contact(&s, "tour@example.org")?;
+    drop(s);
+    let v = view::open(&dirs::home_dir().context("no home")?, data, Saved(saved).or_rubbish(), Duration::ZERO)?;
+    let tour: Rc<View> = v.clone();
+    slint::spawn_local(async move {
+        let w = &tour.window;
+        for _ in 0..80 { if w.get_page() == Page::Mixed { break } wait(250).await }
+        println!("first disk: {:?}", w.get_page());
+        wait(1500).await;
+        shot(&tour, &out, "1-mixed");
+        for t in w.get_picks().iter() { println!("pick: {} | {} | {} | {}", t.name, t.group, t.date, t.reason) }
+        println!("note: {}", w.get_note_text());
+        let shelf: Vec<_> = w.get_boxes().iter().flat_map(|b| b.disks.iter().map(move |d| (b.name.clone(), d.title.clone(), d.id.clone())).collect::<Vec<_>>()).collect();
+        println!("shelf: {:?}", shelf.iter().map(|s| (&s.0, &s.1)).collect::<Vec<_>>());
+        w.invoke_another();
+        wait(2500).await;
+        shot(&tour, &out, "2-another");
+        w.invoke_star_disc();
+        if let Some(t) = w.get_picks().row_data(0) { w.global::<Do>().invoke_star(t.key.clone()); w.global::<Do>().invoke_like(t.group.clone()) }
+        w.invoke_open_box_page();
+        wait(2500).await;
+        println!("box: {}", w.get_box_summary());
+        shot(&tour, &out, "3-box");
+        let many = w.get_box_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).find(|t| t.versions > 1);
+        if let Some(t) = many { w.global::<Do>().invoke_run(t.key); wait(1500).await; shot(&tour, &out, "4-versions"); w.invoke_back(); }
+        w.invoke_set_filter(1, false, true);
+        wait(1500).await;
+        println!("all demos, no AI: {}", w.get_box_summary());
+        shot(&tour, &out, "5-filtered");
+        if let Some(p) = shelf.iter().find(|s| s.0.starts_with("Comp")) { w.invoke_open(p.2.clone()); wait(5000).await; println!("competition: {}", w.get_summary()); shot(&tour, &out, "6-competition"); }
+        let fav = w.get_boxes().iter().find(|b| b.name == "Favourites").and_then(|b| b.disks.row_data(0));
+        if let Some(d) = fav { w.invoke_open(d.id); wait(1000).await; shot(&tour, &out, "7-favourites"); }
+        w.invoke_open_settings();
+        wait(700).await;
+        shot(&tour, &out, "8-settings");
+        println!("done");
+        let _ = slint::quit_event_loop();
+    }).map_err(|e| anyhow::anyhow!("{e}"))?;
+    v.window.run()?;
+    Ok(())
+}

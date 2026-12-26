@@ -1,0 +1,200 @@
+use crate::vice::*;
+use std::{io::{Read, Write}, net::TcpListener, path::{Path, PathBuf}, thread};
+
+fn args(setup: Setup, file: &str, flip: Option<&str>) -> Vec<String> {
+    arguments(&Start { setup: &setup, file: Path::new(file), port: 6510, standard: Path::new("/app/standard.ini"), flip_list: flip.map(Path::new) })
+        .iter().map(|a| a.to_string_lossy().into_owned()).collect()
+}
+fn has(a: &[String], want: &[&str]) -> bool { a.windows(want.len()).any(|w| w == want) }
+
+#[test]
+fn standard_setup_ignores_saved_settings_and_saves_nothing() {
+    let a = args(Setup::default(), "/x/demo.d64", None);
+    assert!(has(&a, &["-config", "/app/standard.ini"]) && has(&a, &["+saveres"]) && has(&a, &["-autostart", "/x/demo.d64"]), "{a:?}");
+}
+
+#[test]
+fn my_vice_uses_saved_settings_and_saves_nothing() {
+    let a = args(Setup { own: true, ..Default::default() }, "/x/demo.d64", None);
+    assert!(!a.contains(&"-config".to_string()) && has(&a, &["+saveres"]), "{a:?}");
+}
+
+#[test]
+fn chosen_config_and_cartridge_are_used() {
+    let a = args(Setup { config: Some("/my/ar.ini".into()), cartridge: Some("/my/ar6.crt".into()), ..Default::default() }, "/x/demo.d64", None);
+    assert!(has(&a, &["-config", "/my/ar.ini"]) && has(&a, &["-cartcrt", "/my/ar6.crt"]), "{a:?}");
+}
+
+#[test]
+fn a_game_on_cartridge_replaces_the_setups_cartridge() {
+    let a = args(Setup { cartridge: Some("/my/ar6.crt".into()), ..Default::default() }, "/x/game.CRT", None);
+    assert!(has(&a, &["-cartcrt", "/x/game.CRT"]) && !a.contains(&"/my/ar6.crt".to_string()) && !a.contains(&"-autostart".to_string()), "{a:?}");
+}
+
+#[test]
+fn tunes_play_in_vsid_without_c64_options() {
+    let a = args(Setup { cartridge: Some("/my/ar6.crt".into()), ..Default::default() }, "/x/tune.SID", None);
+    assert_eq!((program(Path::new("/x/tune.SID")), program(Path::new("/x/a.prg"))), ("vsid", "x64sc"));
+    assert_eq!(a, ["+saveres", "/x/tune.SID"]);
+}
+
+#[test]
+fn every_side_is_in_the_flip_list() {
+    let sides = [PathBuf::from("/x/a 1.d64"), "/x/a 2.d64".into()];
+    assert_eq!(flip_list(&sides), "# Vice fliplist file\n\nUNIT 8\n/x/a 1.d64\n/x/a 2.d64\n");
+    assert!(has(&args(Setup::default(), "/x/a 1.d64", Some("/t/f.vfl")), &["-flipname", "/t/f.vfl"]));
+}
+
+/// Answers like VICE's monitor and returns everything it was sent.
+fn fake_monitor(screen: &'static str) -> (Monitor, thread::JoinHandle<String>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let m = Monitor(l.local_addr().unwrap().port());
+    (m, thread::spawn(move || {
+        l.set_nonblocking(true).unwrap();
+        let mut waits = 0..200;
+        let mut s = loop {
+            if let Ok((s, _)) = l.accept() { break s }
+            if waits.next().is_none() { return "nobody asked".into() }
+            thread::sleep(std::time::Duration::from_millis(10));
+        };
+        s.set_nonblocking(false).unwrap();
+        let (mut got, mut b) = (String::new(), [0; 1024]);
+        while !got.ends_with("x\n") {
+            let n = s.read(&mut b).unwrap();
+            if n == 0 { break }
+            got.push_str(&String::from_utf8_lossy(&b[..n]));
+            if got.ends_with("sc\n") { s.write_all(screen.as_bytes()).unwrap() }
+            s.write_all(b"(C:$e5cf) ").unwrap();
+        }
+        got
+    }))
+}
+
+#[test]
+fn inserting_a_disk_tells_vice_and_carries_on() {
+    let (m, h) = fake_monitor("");
+    m.insert(Path::new("/x/Älva (B) [Lethargy].d64")).unwrap();
+    assert_eq!(h.join().unwrap(), "attach \"/x/Älva (B) [Lethargy].d64\" 8\nx\n");
+}
+
+#[test]
+fn file_name_with_a_quote_is_refused_clearly() {
+    let e = Monitor(1).insert(Path::new("/x/7\" single.d64")).unwrap_err();
+    assert!(e.to_string().contains("quotation mark"), "{e}");
+}
+
+#[test]
+fn run_is_typed_only_after_the_program_loads() {
+    // Real screens from VICE 3.9 with an Action Replay 6.
+    let waiting = "*C:04c8       fastload v6.0  (c) datel 1989\n*C:0518  ready.\n*C:0540  load\"*\",8,1\n*C:0590  searching for *\n*C:05b8  loading $0801 $24ad\n";
+    let done = "*C:0518  ready.\n*C:0540  load\"*\",8,1\n*C:0590  searching for *\n*C:05b8  loading $0801 $24ad\n*C:05e0  ready.\n";
+    for (screen, want) in [(waiting, false), (done, true), ("*C:04c8  ready.\n", false)] {
+        let (m, h) = fake_monitor(screen);
+        assert_eq!(m.loaded().unwrap(), want, "{screen}");
+        assert_eq!(h.join().unwrap(), "sc\nx\n");
+    }
+    let (m, h) = fake_monitor("");
+    m.type_run().unwrap();
+    assert_eq!(h.join().unwrap(), "keybuf run\\x0d\nx\n");
+}
+
+#[test]
+fn vice_not_answering_is_an_error() {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    assert!(Monitor(port).loaded().is_err());
+}
+
+#[test]
+fn a_releases_own_setup_beats_the_one_for_its_kind() {
+    use crate::{model::Kind, store::Store};
+    let d = tempfile::tempdir().unwrap();
+    let s = Store::open(&d.path().join("t.db")).unwrap();
+    let name = |kind| setup_for(&s, "42", kind).name;
+    assert_eq!(name(Kind::Demo), "Standard C64");
+    add_setup(&s, &Setup { name: "Action Replay".into(), cartridge: Some("/ar.crt".into()), ..Default::default() }).unwrap();
+    choose_for_kind(&s, Kind::Demo, "My VICE").unwrap();
+    assert_eq!((name(Kind::Demo), name(Kind::Game)), ("My VICE".into(), "Standard C64".into()));
+    choose_for_release(&s, "42", "Action Replay").unwrap();
+    assert_eq!(setup_for(&s, "42", Kind::Demo).cartridge, Some("/ar.crt".into()));
+    // A setup that has been removed falls back instead of failing.
+    remove_setup(&s, "Action Replay").unwrap();
+    assert_eq!(name(Kind::Demo), "My VICE");
+    // The two that always exist can't be replaced.
+    assert!(add_setup(&s, &Setup { name: "My VICE".into(), ..Default::default() }).is_err());
+}
+
+#[test]
+fn a_copyright_sign_on_screen_is_not_the_end_of_the_reply() {
+    // VICE sends a screen in pieces, and an Action Replay's says "(c) datel".
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let m = Monitor(l.local_addr().unwrap().port());
+    let h = thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let mut b = [0; 64];
+        s.read_exact(&mut b[..3]).unwrap();
+        s.write_all(b"(C:$0216) Displaying 40x25\n*C:04c8  fastload v6.0  (c) ").unwrap();
+        thread::sleep(std::time::Duration::from_millis(80));
+        s.write_all(b"datel 1989\n*C:05b8  loading $0801 $24ad\n*C:05e0  ready.\n(C:$0216) ").unwrap();
+        s.read_exact(&mut b[..2]).unwrap();
+    });
+    assert!(m.loaded().unwrap());
+    h.join().unwrap();
+}
+
+#[test]
+fn a_prompt_before_the_reply_does_not_hide_it() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let m = Monitor(l.local_addr().unwrap().port());
+    let h = thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let mut b = [0; 64];
+        s.write_all(b"(C:$0216) ").unwrap();
+        s.read_exact(&mut b[..3]).unwrap();
+        thread::sleep(std::time::Duration::from_millis(60));
+        s.write_all(b"*C:05b8  loading $0801 $24ad\n*C:05e0  ready.\n(C:$0216) ").unwrap();
+        while s.read(&mut b).unwrap_or(0) > 0 {}
+    });
+    assert!(m.loaded().unwrap());
+    h.join().unwrap();
+}
+
+#[test]
+fn the_config_comes_first_because_vice_ignores_it_anywhere_else() {
+    for setup in [Setup::default(), Setup { config: Some("/my/ar.ini".into()), ..Default::default() }] {
+        assert_eq!(args(setup, "/x/demo.d64", None)[0], "-config");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_vice_stops_everything_it_started() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (bin, note) = (d.path().join("x64sc"), d.path().join("child"));
+    // Like VICE's launcher, but with a child that ignores polite requests.
+    std::fs::write(&bin, format!("#!/bin/bash\n(trap '' TERM; echo $BASHPID > '{}'; while true; do sleep 0.1; done) &\nwait\n", note.display()).replace("$BASHPID", "$(sh -c 'echo $PPID')")).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let v = Vice::start(d.path(), &Setup::default(), Path::new("/x/a.d64"), &[], &d.path().join("t")).unwrap();
+    let pid = loop { if let Some(p) = std::fs::read_to_string(&note).ok().filter(|p| p.ends_with('\n')) { break p.trim().to_string() } thread::sleep(std::time::Duration::from_millis(10)) };
+    let alive = || std::process::Command::new("kill").args(["-0", &pid]).stderr(std::process::Stdio::null()).status().unwrap().success();
+    assert!(alive());
+    drop(v);
+    thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!alive());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_disk_is_ejected_before_vice_is_stopped() {
+    // VICE finishes writing a save only when the disk is ejected.
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let bin = d.path().join("x64sc");
+    std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut v = Vice::start(d.path(), &Setup::default(), Path::new("/x/a.d64"), &[], &d.path().join("t")).unwrap();
+    let (m, h) = fake_monitor("");
+    v.port = m.0;
+    drop(v);
+    assert_eq!(h.join().unwrap(), "detach 8\nx\n");
+}

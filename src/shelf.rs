@@ -1,0 +1,96 @@
+//! The boxes of discs, and what has been starred.
+use crate::{discs::Disc, model::Release, store::Store};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// Which disc to open.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum What { Mixed(String), Party { version: String, name: String }, Kept(String), Favourites }
+
+/// A starred disc, exactly as it was.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Kept { pub what: What, pub title: String, pub disc: Disc }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Disk { pub title: String, pub subtitle: String, pub what: What }
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiskBox { pub name: String, pub disks: Vec<Disk> }
+
+pub const DISCS: &str = "starred disc";
+pub const RELEASES: &str = "starred release";
+
+/// Favourites, then each year's mixed discs and competitions, newest first.
+pub fn boxes(s: &Store, search: &str) -> Vec<DiskBox> {
+    let mut favourites: Vec<Disk> = s.all::<Kept>(DISCS).into_iter().map(|(key, k)| match k.what {
+        What::Mixed(_) => Disk { title: k.title, subtitle: "Kept mixed disk".into(), what: What::Kept(key) },
+        what => Disk { title: k.title, subtitle: "Competition".into(), what },
+    }).collect();
+    let stars = s.all::<Release>(RELEASES).len();
+    if stars > 0 {
+        let subtitle = format!("{stars} release{}", if stars == 1 { "" } else { "s" });
+        favourites.insert(0, Disk { title: "My favourites".into(), subtitle, what: What::Favourites });
+    }
+    let mut out = vec![DiskBox { name: "Favourites".into(), disks: favourites }];
+    let mut put = |name: String, d: Disk| match out.iter_mut().find(|b| b.name == name) {
+        Some(b) => b.disks.push(d),
+        None => out.push(DiskBox { name, disks: vec![d] }),
+    };
+    for (version, seen) in s.versions() {
+        let year = seen.get(..4).unwrap_or("").to_string();
+        if s.get::<Disc>("disc", &version).is_some() {
+            put(format!("Mixed disks {year}"), Disk { title: pretty(&seen), subtitle: "Mixed disk".into(), what: What::Mixed(version.clone()) });
+        }
+        for name in s.get::<Vec<String>>("parties", &version).unwrap_or_default() {
+            put(format!("Competitions {year}"), Disk { title: name.clone(), subtitle: format!("Update of {}", pretty(&seen)), what: What::Party { version: version.clone(), name } });
+        }
+    }
+    let wanted = search.trim().to_lowercase();
+    for b in &mut out { b.disks.retain(|d| d.title.to_lowercase().contains(&wanted)) }
+    out.retain(|b| !b.disks.is_empty());
+    out
+}
+
+fn mixed_key(version: &str, d: &Disc) -> String {
+    format!("{version}|{}", d.picks.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join(","))
+}
+fn party_key(version: &str, name: &str) -> String { format!("{version}|{name}") }
+
+/// Adds or removes a star, and says whether there is one now.
+fn toggle<T: Serialize>(s: &Store, space: &str, key: &str, value: &T) -> Result<bool> {
+    if s.has(space, key) { s.remove(space, key)?; return Ok(false) }
+    s.put(space, key, value)?;
+    Ok(true)
+}
+
+pub fn star_mixed(s: &Store, version: &str) -> Result<bool> {
+    let disc: Disc = s.get("disc", version).context("no disc yet")?;
+    let seen = s.versions().into_iter().find(|v| v.0 == version).map(|v| v.1).unwrap_or_default();
+    toggle(s, DISCS, &mixed_key(version, &disc), &Kept { what: What::Mixed(version.into()), title: pretty(&seen), disc })
+}
+pub fn star_party(s: &Store, version: &str, name: &str) -> Result<bool> {
+    let what = What::Party { version: version.into(), name: name.into() };
+    toggle(s, DISCS, &party_key(version, name), &Kept { what, title: name.into(), disc: Disc::default() })
+}
+pub fn star_release(s: &Store, r: &Release) -> Result<bool> { toggle(s, RELEASES, &r.key, r) }
+
+/// Whether a disc has a star.
+pub fn starred(s: &Store, what: &What) -> bool {
+    match what {
+        What::Mixed(v) => s.get::<Disc>("disc", v).is_some_and(|d| s.has(DISCS, &mixed_key(v, &d))),
+        What::Party { version, name } => s.has(DISCS, &party_key(version, name)),
+        What::Kept(key) => s.has(DISCS, key),
+        What::Favourites => false,
+    }
+}
+
+/// "2026-12-26" as "26 Dec 2026". Shorter dates stay short.
+pub fn pretty(date: &str) -> String {
+    const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let p: Vec<&str> = date.split('-').collect();
+    let month = p.get(1).and_then(|m| m.parse::<usize>().ok()).and_then(|m| M.get(m.wrapping_sub(1)));
+    match (month, p.get(2)) {
+        (Some(m), Some(d)) => format!("{} {m} {}", d.trim_start_matches('0'), p[0]),
+        (Some(m), None) => format!("{m} {}", p[0]),
+        _ => date.into(),
+    }
+}

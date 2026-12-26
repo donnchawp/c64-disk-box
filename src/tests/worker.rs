@@ -1,0 +1,162 @@
+use super::touch;
+use crate::{csdb::{Csdb, Fetch}, discs::Disc, library::Library, store::Store, worker::*};
+use anyhow::{bail, Result};
+use std::{fs, io::Write, path::Path, time::{Duration, SystemTime}};
+
+/// Counts what CSDb would have been asked.
+#[derive(Clone, Default)]
+struct Counted(std::sync::Arc<std::sync::Mutex<usize>>);
+impl Fetch for Counted { fn get(&self, _: &str, _: &str) -> Result<Vec<u8>> { *self.0.lock().unwrap() += 1; Ok(b"<CSDbData><Release><ID>1</ID><ReleaseYear>2026</ReleaseYear></Release></CSDbData>".to_vec()) } }
+
+struct Down;
+impl Fetch for Down { fn get(&self, _: &str, _: &str) -> Result<Vec<u8>> { bail!("down") } }
+
+struct World { dir: tempfile::TempDir }
+impl World {
+    fn new() -> World {
+        let w = World { dir: tempfile::tempdir().unwrap() };
+        for d in ["tmp", "lib/.db"] { fs::create_dir_all(w.dir.path().join(d)).unwrap() }
+        w
+    }
+    fn at(&self, p: &str) -> std::path::PathBuf { self.dir.path().join(p) }
+    fn keeper(&self) -> Keeper<Down> {
+        let folders = [("CSDB-games", "Games"), ("CSDB-demos-year", "Demos")].map(|(a, b)| (a.to_string(), b.to_string())).into();
+        Keeper::new(Store::open(&self.at("t.db")).unwrap(), Some(Library { root: self.at("lib"), folders }), Csdb::new(Down, Duration::ZERO), self.at("tmp"), self.at("pictures"))
+    }
+    fn list(name: &str, id: u32) -> String { format!(r#"[{{"name":"{name}","group":"G","year":"{}","path":"{name}/G","id":"{id}"}}]"#, &crate::capture::day(SystemTime::now())[..4]) }
+    fn zip(&self, file: &str, name: &str, id: u32) {
+        let mut z = zip::ZipWriter::new(fs::File::create(self.at("tmp").join(file)).unwrap());
+        z.start_file("X/.releaselog.json", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(Self::list(name, id).as_bytes()).unwrap();
+        z.finish().unwrap();
+        touch(&self.at("lib"), &format!("Demos/{name}/G/a.d64"));
+    }
+    fn installed(&self, collection: &str, version: &str) { fs::write(self.at("lib/.db").join(format!("{collection}_db.json")), format!(r#"["{version}"]"#)).unwrap() }
+}
+fn later(minutes: u64) -> SystemTime { SystemTime::now() + Duration::from_secs(minutes * 60) }
+fn disc(k: &Keeper<Down>, v: &str) -> Option<Disc> { k.store.get("disc", v) }
+
+#[test]
+fn disc_waits_until_assembly64_has_finished() {
+    let w = World::new();
+    w.zip("CSDB-demos-year_5.1.2-5.1.1_delta.zip", "First", 1);
+    let mut k = w.keeper();
+    assert_eq!(k.look(SystemTime::now()), [News::Updating(true)]);
+    assert!(disc(&k, "5.1.2").is_none());
+    assert_eq!(k.look(later(3)), [News::Updating(false), News::Disc("5.1.2".into())]);
+    assert_eq!(disc(&k, "5.1.2").unwrap().picks.len(), 1);
+    assert_eq!(k.look(later(4)), []);
+}
+
+#[test]
+fn a_zip_still_downloading_is_read_once_it_is_whole() {
+    let w = World::new();
+    w.zip("CSDB-demos-year_5.1.2-5.1.1_delta.zip", "First", 1);
+    let p = w.at("tmp/CSDB-demos-year_5.1.2-5.1.1_delta.zip");
+    let whole = fs::read(&p).unwrap();
+    fs::write(&p, &whole[..40]).unwrap();
+    let mut k = w.keeper();
+    k.look(SystemTime::now());
+    fs::write(&p, &whole).unwrap();
+    k.look(later(3));
+    assert_eq!(k.store.releases("5.1.2").len(), 1);
+}
+
+#[test]
+fn missed_updates_become_one_disc() {
+    let w = World::new();
+    w.zip("CSDB-demos-year_5.1.1-5.1.0_delta.zip", "Older", 1);
+    w.zip("CSDB-demos-year_5.1.2-5.1.1_delta.zip", "Newer", 2);
+    let mut k = w.keeper();
+    k.look(later(3));
+    assert_eq!(k.store.versions().len(), 1);
+    assert_eq!(k.store.releases("5.1.2").len(), 2);
+}
+
+#[test]
+fn deleted_lists_are_recovered_from_the_library() {
+    let w = World::new();
+    fs::create_dir_all(w.at("lib/Demos")).unwrap();
+    fs::write(w.at("lib/Demos/.releaselog.json"), World::list("Kept", 1)).unwrap();
+    w.installed("CSDB-demos-year", "5.1.2");
+    let mut k = w.keeper();
+    assert!(k.look(later(3)).contains(&News::Disc("5.1.2".into())));
+    assert_eq!(k.store.releases("5.1.2")[0].name, "Kept");
+}
+
+#[test]
+fn new_games_are_noticed_when_their_list_is_gone() {
+    let w = World::new();
+    let game = |t: &str| touch(&w.at("lib"), &format!("Games/B/BAAA - BZZZ/{t}/Shadow/a.d64"));
+    game("Bomb Jack");
+    w.installed("CSDB-games", "5.1.1");
+    w.keeper().look(later(3)); // remembers what is there now
+    game("Bomber");
+    w.installed("CSDB-games", "5.1.2");
+    let mut k = w.keeper();
+    k.look(later(3));
+    let r = k.store.releases("5.1.2");
+    assert_eq!(r.iter().map(|r| (r.name.as_str(), r.group.as_str())).collect::<Vec<_>>(), [("Bomber", "Shadow")]);
+    assert_eq!(disc(&k, "5.1.2").unwrap().picks[0].reason, "New to your library, date unknown");
+}
+
+#[test]
+fn drive_not_connected_makes_no_disc_and_does_no_harm() {
+    let w = World::new();
+    w.zip("CSDB-demos-year_5.1.2-5.1.1_delta.zip", "First", 1);
+    let mut k = w.keeper();
+    k.library.as_mut().unwrap().root = Path::new("/no/such/drive").into();
+    assert!(!k.look(later(3)).contains(&News::Disc("5.1.2".into())));
+    k.library.as_mut().unwrap().root = w.at("lib");
+    assert!(k.look(later(4)).contains(&News::Disc("5.1.2".into())));
+}
+
+#[test]
+fn releases_nobody_has_looked_at_are_not_looked_up() {
+    let w = World::new();
+    let year = &crate::capture::day(SystemTime::now())[..4];
+    let many: Vec<String> = (1..=40).map(|i| format!(r#"{{"name":"T{i}","group":"G","year":"{year}","path":"T{i}/G","id":"{i}"}}"#)).collect();
+    fs::create_dir_all(w.at("lib/Demos")).unwrap();
+    fs::write(w.at("lib/Demos/.releaselog.json"), format!("[{}]", many.join(","))).unwrap();
+    for i in 1..=40 { touch(&w.at("lib"), &format!("Demos/T{i}/G/a.d64")) }
+    w.installed("CSDB-demos-year", "5.1.2");
+    let (asked, k) = (Counted::default(), w.keeper());
+    crate::csdb::set_contact(&k.store, "me@example.org").unwrap();
+    let k = Keeper::new(k.store, k.library, Csdb::new(asked.clone(), Duration::ZERO), k.updates, k.pictures);
+    let (ask, asks) = std::sync::mpsc::channel();
+    let t = std::thread::spawn(move || k.run(asks, |_| ()));
+    std::thread::sleep(Duration::from_millis(400));
+    drop(ask);
+    t.join().unwrap();
+    // Making the disc checks only the few releases it draws.
+    assert!((1..=3).contains(&*asked.0.lock().unwrap()), "{}", asked.0.lock().unwrap());
+}
+
+#[test]
+fn asking_for_another_disc_without_the_drive_keeps_the_one_there_is() {
+    let w = World::new();
+    w.zip("CSDB-demos-year_5.1.2-5.1.1_delta.zip", "First", 1);
+    let mut k = w.keeper();
+    k.look(later(3));
+    let before = disc(&k, "5.1.2").unwrap();
+    k.library.as_mut().unwrap().root = Path::new("/no/such/drive").into();
+    assert!(k.make("5.1.2").is_err());
+    assert_eq!(disc(&k, "5.1.2").unwrap(), before);
+}
+
+#[test]
+fn a_competition_that_arrives_after_the_disc_still_gets_its_own() {
+    let w = World::new();
+    w.zip("CSDB-demos-year_5.1.2-5.1.1_delta.zip", "First", 1);
+    let mut k = w.keeper();
+    k.look(later(3));
+    let before = disc(&k, "5.1.2");
+    let mut z = zip::ZipWriter::new(fs::File::create(w.at("tmp/CSDB-music-year-party-group_5.1.2-5.1.1_delta.zip")).unwrap());
+    z.start_file("X/.releaselog.json", zip::write::SimpleFileOptions::default()).unwrap();
+    let rows: Vec<String> = (1..=6).map(|i| format!(r#"{{"name":"T{i}","group":"G{i}","year":"2026","path":"2026/Big Party 2026/C64 Music/0{i}. G{i}","id":"{}"}}"#, 100 + i)).collect();
+    z.write_all(format!("[{}]", rows.join(",")).as_bytes()).unwrap();
+    z.finish().unwrap();
+    assert!(k.look(later(4)).contains(&News::Shelf));
+    assert_eq!(k.store.get::<Vec<String>>("parties", "5.1.2").unwrap(), ["Big Party 2026"]);
+    assert_eq!(disc(&k, "5.1.2"), before);
+}
