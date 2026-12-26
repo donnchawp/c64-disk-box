@@ -12,6 +12,7 @@ You need [Rust](https://rustup.rs). `make help` lists the other commands.
 
 - **Boxes** on the left hold your disks: favourites, mixed disks and competitions, by year.
 - **★** keeps a disk or a release. **♥** marks a group you like, so future disks pick from it.
+- **★** keeps a release or a whole disk in your favourites. **♥** is for groups: new disks try to include a game from a group you like.
 - **Run** starts VICE. The arrow beside it picks another setup, and that release remembers it.
 - **Disk 1, Disk 2…** along the bottom swap disks while a demo runs. If they are in the wrong order, use **Fix disks**.
 - **↗** opens a release or competition on CSDb in your browser.

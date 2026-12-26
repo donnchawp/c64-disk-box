@@ -129,7 +129,7 @@ export component App inherits Window {
             VerticalLayout {
                 padding-top: 12px; padding-bottom: 10px; spacing: 6px;
                 HorizontalLayout { padding-left: 12px; padding-right: 14px; LineEdit { text <=> root.shelf-search; placeholder-text: "Find a disk"; edited(t) => { root.search-shelf(t); } } }
-                if updating: Text { x: 14px; width: 190px; text: "Assembly64 is still updating. Your new disk will be ready when it finishes."; color: C.ink; font-size: 12px; wrap: word-wrap; }
+                if updating: Text { x: 14px; width: 190px; height: 48px; text: "Assembly64 is still updating. Your new disk will be ready when it finishes."; color: C.ink; font-size: 12px; wrap: word-wrap; }
                 ScrollView {
                     content-width: self.visible-width; content-height: shelf.preferred-height;
                     shelf := VerticalLayout {
@@ -162,7 +162,7 @@ export component App inherits Window {
                         HorizontalLayout {
                             width: 892px; spacing: 10px;
                             Heading { text: heading; }
-                            VerticalLayout { alignment: center; Mark { shape: "★"; on: disc-starred; lit: #c08a00; label: "Favourite this disk"; clicked => { root.star-disc(); } } }
+                            VerticalLayout { alignment: center; Mark { shape: "★"; on: disc-starred; lit: #c08a00; label: "Favourite this disk"; tip: disc-starred ? "Remove disk from favourites" : "Add disk to favourites"; clicked => { root.star-disc(); } } }
                             Rectangle { horizontal-stretch: 1; }
                             Btn { strong: false; text: "Open the whole box"; clicked => { root.open-box-page(); } }
                             if !kept: Btn { strong: false; enabled: !busy; text: busy ? "Making a disk…" : "Make me another disk"; clicked => { root.another(); } }
@@ -209,7 +209,7 @@ export component App inherits Window {
                     visible: page == Page.tiles; width: 100%; height: 100%;
                     VerticalLayout {
                         padding: 32px; padding-bottom: 10px; spacing: 4px; vertical-stretch: 0;
-                        HorizontalLayout { spacing: 10px; alignment: start; Heading { text: heading; } if can-star: VerticalLayout { alignment: center; Mark { shape: "★"; on: disc-starred; lit: #c08a00; label: "Favourite this disk"; clicked => { root.star-disc(); } } } if party-on-csdb: VerticalLayout { alignment: center; Link { label: "Open " + heading + " on CSDb"; clicked => { root.visit-party(); } } } }
+                        HorizontalLayout { spacing: 10px; alignment: start; Heading { text: heading; } if can-star: VerticalLayout { alignment: center; Mark { shape: "★"; on: disc-starred; lit: #c08a00; label: "Favourite this disk"; tip: disc-starred ? "Remove disk from favourites" : "Add disk to favourites"; clicked => { root.star-disc(); } } } if party-on-csdb: VerticalLayout { alignment: center; Link { label: "Open " + heading + " on CSDb"; clicked => { root.visit-party(); } } } }
                         Plain { text: summary; }
                     }
                     Tiles { rows: tile-rows; stamp: tile-stamp; }

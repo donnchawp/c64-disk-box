@@ -57,6 +57,8 @@ export component Mark inherits Rectangle {
     in property <string> shape;
     in property <bool> on;
     in property <string> label;
+    /// What a click will do, shown when pointing at it.
+    in property <string> tip;
     in property <color> lit;
     in property <color> unlit: C.line;
     callback clicked;
@@ -65,6 +67,12 @@ export component Mark inherits Rectangle {
     accessible-role: button; accessible-label: label; accessible-action-default => { root.clicked(); }
     Text { text: root.shape; font-size: 18px; color: on ? lit : unlit; }
     t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Tooltip {
+        Rectangle {
+            border-radius: 4px; background: C.ink;
+            HorizontalLayout { padding: 8px; padding-top: 5px; padding-bottom: 5px; Text { text: root.tip; color: white; font-size: 13px; } }
+        }
+    }
 }
 
 // Opens a CSDb page in the browser.
@@ -154,12 +162,12 @@ export component TileView inherits Rectangle {
     if tile.versions > 1: Tag { x: 6px; y: 110px; text: tile.versions + " versions"; paper: #dfe3f5; }
     if tile.ai: Tag { x: 192px - self.width - 6px; y: 110px; text: "AI"; paper: #d8d4e6; }
     Text { x: 0; y: 142px; width: tile.on-csdb ? 138px : 164px; text: (tile.place > 0 ? tile.place + ". " : "") + tile.name; font-size: 14px; font-weight: 700; color: C.ink; overflow: elide; }
-    if tile.versions <= 1: Mark { x: 168px; y: 139px; shape: "★"; on: tile.starred; lit: #c08a00; label: "Favourite " + tile.name; clicked => { Do.star(tile.key); } }
-    if tile.on-csdb: Mark { x: 143px; y: 139px; shape: "↗"; unlit: C.blue; label: "Open " + tile.name + " on CSDb"; clicked => { Do.visit(tile.key); } }
+    if tile.versions <= 1: Mark { x: 168px; y: 139px; shape: "★"; on: tile.starred; lit: #c08a00; label: "Favourite " + tile.name; tip: tile.starred ? "Remove from favourites" : "Add to favourites"; clicked => { Do.star(tile.key); } }
+    if tile.on-csdb: Mark { x: 143px; y: 139px; shape: "↗"; unlit: C.blue; label: "Open " + tile.name + " on CSDb"; tip: "Open on CSDb"; clicked => { Do.visit(tile.key); } }
     // The group is shortened before the date is.
     when := Text { x: who.x + who.width + (who.width > 0 ? 8px : 0px); y: 161px; text: tile.date; font-size: 13px; color: C.quiet; }
     who := Text { x: 0; y: 161px; width: min(self.preferred-width, 156px - when.preferred-width); text: tile.group; font-size: 13px; color: C.quiet; overflow: elide; }
-    if tile.group != "" && tile.versions <= 1: Mark { x: 168px; y: 160px; shape: "♥"; on: tile.liked; lit: #b3364a; label: "Like " + tile.group; clicked => { Do.like(tile.group); } }
+    if tile.group != "" && tile.versions <= 1: Mark { x: 168px; y: 160px; shape: "♥"; on: tile.liked; lit: #b3364a; label: "Like " + tile.group; tip: tile.liked ? "Stop picking more from " + tile.group : "Pick more from " + tile.group; clicked => { Do.like(tile.group); } }
 }
 
 // One release on the mixed disc.
@@ -172,14 +180,14 @@ export component Pick inherits VerticalLayout {
     HorizontalLayout {
         spacing: 4px; height: 34px;
         Text { text: tile.name; color: C.ink; font-size: big ? 24px : 16px; font-weight: 700; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-        VerticalLayout { alignment: center; Mark { shape: "★"; on: tile.starred; lit: #c08a00; label: "Favourite " + tile.name; clicked => { Do.star(tile.key); } } }
+        VerticalLayout { alignment: center; Mark { shape: "★"; on: tile.starred; lit: #c08a00; label: "Favourite " + tile.name; tip: tile.starred ? "Remove from favourites" : "Add to favourites"; clicked => { Do.star(tile.key); } } }
         Btn { text: "Run"; clicked => { Do.run(tile.key); } }
         RunWith { key: tile.key; }
     }
     HorizontalLayout {
         height: 22px; alignment: start;
         Text { text: tile.group + (tile.group != "" && tile.date != "" ? ", " : "") + tile.date; color: C.quiet; font-size: 13px; vertical-alignment: center; max-width: shot-width - 100px; overflow: elide; }
-        if tile.group != "": VerticalLayout { alignment: center; Mark { shape: "♥"; on: tile.liked; lit: #b3364a; label: "Like " + tile.group; clicked => { Do.like(tile.group); } } }
+        if tile.group != "": VerticalLayout { alignment: center; Mark { shape: "♥"; on: tile.liked; lit: #b3364a; label: "Like " + tile.group; tip: tile.liked ? "Stop picking more from " + tile.group : "Pick more from " + tile.group; clicked => { Do.like(tile.group); } } }
         if tile.on-csdb: Link { label: "Open " + tile.name + " on CSDb"; clicked => { Do.visit(tile.key); } }
     }
     Text { text: tile.reason; color: C.blue; font-size: 13px; overflow: elide; }
