@@ -1,5 +1,8 @@
 mod csdb;
 mod discs;
+mod folders;
+mod index;
+mod indexer;
 mod library;
 mod note;
 mod party;

@@ -82,6 +82,14 @@ impl Store {
         merge(entries)
     }
 
+    /// Every release in every list, and a mark that changes when a list arrives.
+    pub fn lists(&self) -> Vec<Entry> {
+        self.rows("SELECT entry FROM entries ORDER BY rowid", |r| r.get::<_, String>(0)).into_iter().filter_map(|j| serde_json::from_str(&j).ok()).collect()
+    }
+    pub fn lists_mark(&self) -> String {
+        self.rows("SELECT count(*), COALESCE(max(rowid), 0) FROM entries", |r| Ok(format!("{} {}", r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).pop().unwrap_or_default()
+    }
+
     pub fn get<T: DeserializeOwned>(&self, space: &str, key: &str) -> Option<T> {
         let j: String = self.0.borrow().query_row("SELECT value FROM kept WHERE space = ? AND key = ?", [space, key], |r| r.get(0)).optional().ok()??;
         serde_json::from_str(&j).ok()

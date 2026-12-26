@@ -315,3 +315,103 @@ fn missing_collections_are_named_until_the_warning_is_hidden() {
         assert_eq!(v.window.get_missing(), "");
     })
 }
+
+/// A world that also has demos, two of them on CSDb.
+fn with_demos() -> World {
+    let w = World::new();
+    fs::write(w.at("home/.assembly64/persistent/artifacts.json"), r#"[{"name":"CSDB-games","absoluteInstallationPath":"Games"},{"name":"CSDB-demos","absoluteInstallationPath":"Demos"}]"#).unwrap();
+    for f in ["F/Fairlight/Legacy", "F/Fairlight/Leaving Teramis", "D/Dane/Fairlight Tribute"] { super::touch(&w.at("lib/Demos"), &format!("{f}/a.d64")) }
+    let known = [("F/Fairlight/Legacy", "Legacy", "Fairlight", 901), ("F/Fairlight/Leaving Teramis", "Leaving Teramis", "Fairlight", 902)].map(|(p, n, g, i)| super::entry("CSDB-demos", p, i, n, g, 1990));
+    w.store().add(&crate::capture::Captured { version: "5.0.0".into(), collection: "CSDB-demos".into(), seen: "2025-01-01".into(), entries: known.into() }).unwrap();
+    w
+}
+fn typed(v: &View, text: &str) { v.window.set_shelf_search(text.into()); v.window.invoke_search_shelf(text.into()) }
+fn found(v: &View) -> Vec<String> { v.window.get_found_lines().iter().map(|l| [l.header, l.group, l.tile.name].concat()).collect() }
+
+#[test]
+fn a_search_finds_things_in_the_library_and_runs_them() {
+    on_stage(|s| {
+        let w = with_demos();
+        let v = w.open(Csdb::default());
+        typed(&v, "fairlight");
+        s.until("results", || found(&v) == ["Groups", "Fairlight", "Items (1)", "Fairlight Tribute"]);
+        let line = v.window.get_found_lines().row_data(3).unwrap();
+        v.window.global::<Do>().invoke_run(line.tile.key.clone());
+        assert_eq!((v.window.get_status().as_str(), v.window.get_playing()), ("Fairlight Tribute", true));
+        v.window.global::<Do>().invoke_star(line.tile.key);
+        assert!(v.window.get_found_lines().row_data(3).unwrap().tile.starred);
+        // What the group made is one click further.
+        v.window.global::<Do>().invoke_open_group("Fairlight".into());
+        s.until("the group's releases", || v.window.get_group_lines().iter().map(|l| l.tile.name.to_string()).collect::<Vec<_>>() == ["Leaving Teramis", "Legacy"]);
+        assert_eq!(v.window.get_page(), Page::Group);
+        v.window.invoke_back();
+        assert_eq!((v.window.get_page(), found(&v).len()), (Page::Found, 4));
+        v.close();
+    })
+}
+
+#[test]
+fn clearing_the_search_brings_back_what_was_open() {
+    on_stage(|s| {
+        let w = with_demos();
+        let v = w.open(Csdb::default());
+        // The first disk arrives during a search, and doesn't interrupt it.
+        typed(&v, "fair");
+        s.until("results and a disk", || !shown(&v).is_empty() && found(&v).len() == 4);
+        assert_eq!(v.window.get_page(), Page::Found);
+        typed(&v, "");
+        assert_eq!(v.window.get_page(), Page::Mixed);
+        // Also from further in, and back to a page that isn't a disk.
+        v.window.invoke_open_box_page();
+        typed(&v, "fairlight");
+        v.window.global::<Do>().invoke_open_group("Fairlight".into());
+        typed(&v, "");
+        assert_eq!(v.window.get_page(), Page::Box);
+        v.window.invoke_back();
+        assert_eq!(v.window.get_page(), Page::Mixed);
+        // Settings opened before the search and again during it is still one step back.
+        v.window.invoke_open_settings();
+        typed(&v, "fairlight");
+        v.window.invoke_open_settings();
+        typed(&v, "");
+        v.window.invoke_back();
+        assert_eq!(v.window.get_page(), Page::Mixed);
+    })
+}
+
+#[test]
+fn moving_the_folder_never_freezes_the_window() {
+    on_stage(|s| {
+        let w = World::new();
+        let v = w.open(Csdb::default());
+        s.until("first disk", || !shown(&v).is_empty());
+        // The library is still being read.
+        let (shared, held) = (v.shared.clone(), mpsc::channel());
+        std::thread::spawn(move || { let _busy = shared.busy.lock().unwrap(); held.0.send(()).unwrap(); std::thread::sleep(Duration::from_millis(1500)) });
+        held.1.recv().unwrap();
+        v.move_to(&w.at("Elsewhere"));
+        let mut longest = Duration::ZERO;
+        while v.window.get_moving() { let t = Instant::now(); s.run(20); longest = longest.max(t.elapsed()) }
+        assert!(longest < Duration::from_millis(700), "{longest:?}");
+        assert!(!w.at("home/Documents").join("C64 Disk Box").exists());
+    })
+}
+
+#[test]
+fn csdb_is_not_asked_about_results_that_were_only_typed_past() {
+    on_stage(|s| {
+        let w = with_demos();
+        set_contact(&w.store(), "me@example.org").unwrap();
+        // Keeps these demos off the first disk, which would look them up.
+        w.store().put("disc", "5.0.0", &Disc::default()).unwrap();
+        let c = Csdb::default();
+        let v = w.open(c.clone());
+        s.until("first disk", || !w.stored().is_empty());
+        typed(&v, "leaving");
+        s.until("results", || found(&v).contains(&"Leaving Teramis".into()));
+        s.run(300);
+        typed(&v, "legacy");
+        s.until("a picture", || v.window.get_found_lines().iter().any(|l| l.tile.name == "Legacy" && l.tile.has_image));
+        assert!(!c.asked.lock().unwrap().iter().any(|u| u.contains("id=902")));
+    })
+}

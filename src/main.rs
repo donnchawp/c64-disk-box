@@ -16,7 +16,20 @@ fn run() -> Result<()> {
     if let Some(d) = dirs::data_dir() { place::adopt(&d.join("c64-discs"), &place)? }
     // CSDb asks for one request at a time with a pause between.
     let v = view::open(&home, place, Web::default(), Duration::from_secs(1))?;
+    // Once the window system is up, or it would put its own icon back.
+    #[cfg(target_os = "macos")]
+    slint::Timer::single_shot(Duration::ZERO, dock_icon);
     v.window.run()?;
     v.close();
     Ok(())
+}
+
+/// The Dock only knows icons from packaged apps, so an app run straight from a build has to bring its own.
+#[cfg(target_os = "macos")]
+fn dock_icon() {
+    use objc2::{AnyThread, MainThreadMarker};
+    let Some(here) = MainThreadMarker::new() else { return };
+    let icon = objc2_foundation::NSData::with_bytes(include_bytes!("../ui/icon/icon.png"));
+    let image = objc2_app_kit::NSImage::initWithData(objc2_app_kit::NSImage::alloc(), &icon);
+    unsafe { objc2_app_kit::NSApplication::sharedApplication(here).setApplicationIconImage(image.as_deref()) }
 }

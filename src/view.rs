@@ -1,13 +1,13 @@
 //! The window: shows what the store knows and passes slow work to the worker.
-use crate::{capture::day, csdb::{all_remembered, contact, page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, library::{self, Library}, model::*, note, place::{self, Place}, saves, shelf::{self, What}, sides::{is_disk, sides}, store::Store, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News}};
+use crate::{capture::day, csdb::{all_remembered, contact, page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, index::{plain, Found, Group, Item, Query, MOST}, indexer::{self, Reader, Report, Search, Shared, Tell}, library::{self, Library}, model::*, note, place::{self, Place}, saves, shelf::{self, What}, sides::{is_disk, sides}, store::Store, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News}};
 use anyhow::{Context, Result};
 use slint::{ComponentHandle, Image, Model, ModelNotify, ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
-use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, rc::{Rc, Weak}, sync::{atomic::{AtomicU16, Ordering}, mpsc::{channel, Sender}, Arc}, time::{Duration, Instant, SystemTime}};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, rc::{Rc, Weak}, sync::{atomic::{AtomicU16, Ordering}, mpsc::{channel, Sender}, Arc, PoisonError}, time::{Duration, Instant, SystemTime}};
 
 #[allow(clippy::all, dead_code)]
 mod ui { slint::include_modules!(); }
 pub use ui::{App as Window, Do, Page};
-use ui::{Disk, DiskBox, FileRow, KindRow, Row, SetupRow, Tile};
+use ui::{Disk, DiskBox, FileRow, KindRow, Line, Row, SetupRow, Tile};
 
 /// Pictures kept in memory; the rest are read again when needed.
 const PICTURES: usize = 80;
@@ -15,6 +15,10 @@ const PICTURES: usize = 80;
 const ASK_AGAIN: Duration = Duration::from_secs(120);
 /// Marks a tile that opens a game's versions.
 const VERSIONS: &str = "versions of ";
+/// The same, for a search result.
+const FAMILY: &str = "family ";
+/// Someone still typing isn't looking at the results yet.
+const TYPING: Duration = Duration::from_millis(700);
 
 #[derive(Clone, Default)]
 struct Card { releases: Vec<Release>, reason: String, place: u32, new: bool }
@@ -56,7 +60,25 @@ pub struct View {
     timers: RefCell<Vec<Timer>>,
     /// Collections the warning is about.
     missing: RefCell<Vec<String>>,
+    search: Sender<Search>,
+    reader: Sender<Tell>,
+    pub(crate) shared: Arc<Shared>,
+    in_found: Rc<Lines>,
+    in_group: Rc<Lines>,
+    /// What the search page, the group page and the versions page should show.
+    looking: RefCell<Option<Query>>,
+    group: RefCell<Option<Query>>,
+    family: RefCell<Option<String>>,
+    /// Where to return to when the search is cleared. There while a search is on.
+    before: RefCell<Option<Before>>,
+    typed: Cell<Option<Instant>>,
+    /// The next results are for something newly typed.
+    fresh: Cell<bool>,
+    fresh_group: Cell<bool>,
+    /// Collections read so far, and how many there are to read.
+    reading: Cell<Option<(usize, usize)>>,
 }
+type Before = (Page, SharedString, Vec<(Page, SharedString)>);
 
 /// Which group a row belongs to, and which of its cards it holds. A heading holds none.
 type Span = (usize, Option<(usize, usize)>);
@@ -99,6 +121,37 @@ impl Model for Rows {
     fn model_tracker(&self) -> &dyn ModelTracker { &self.notify }
 }
 
+enum Shown { Heading(String), Group(Group), Item(Item) }
+
+/// What a search found, one line each.
+struct Lines { page: Page, view: Weak<View>, lines: RefCell<Vec<Shown>>, notify: ModelNotify }
+impl Lines {
+    fn new(page: Page, view: &Weak<View>) -> Rc<Lines> { Rc::new(Lines { page, view: view.clone(), lines: RefCell::default(), notify: ModelNotify::default() }) }
+    fn set(&self, lines: Vec<Shown>) { *self.lines.borrow_mut() = lines; self.notify.reset() }
+    fn refresh(&self, about: impl Fn(&Shown) -> bool) {
+        let hit: Vec<usize> = self.lines.borrow().iter().enumerate().filter(|(_, l)| about(l)).map(|(i, _)| i).collect();
+        for i in hit { self.notify.row_changed(i) }
+    }
+}
+impl Model for Lines {
+    type Data = Line;
+    fn row_count(&self) -> usize { self.lines.borrow().len() }
+    fn row_data(&self, i: usize) -> Option<Line> {
+        let (v, lines) = (self.view.upgrade()?, self.lines.borrow());
+        Some(match lines.get(i)? {
+            Shown::Heading(h) => Line { header: h.into(), ..Default::default() },
+            Shown::Group(g) => Line { group: g.name.as_str().into(), count: plural(g.releases, "release").into(), liked: v.liked.borrow().contains(&g.name), ..Default::default() },
+            Shown::Item(i) => {
+                let mut tile = v.tile(&Card { releases: vec![i.release.clone()], ..Default::default() }, self.page);
+                // One version having no files says nothing about the others.
+                if i.versions > 1 { (tile.key, tile.versions, tile.empty, tile.group) = (format!("{FAMILY}{}", i.family).into(), i.versions as i32, false, "".into()) }
+                Line { kind: i.release.kind.label().into(), tile, ..Default::default() }
+            }
+        })
+    }
+    fn model_tracker(&self) -> &dyn ModelTracker { &self.notify }
+}
+
 fn list<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> { ModelRc::new(VecModel::from(v)) }
 fn names<S: AsRef<str>>(v: impl IntoIterator<Item = S>) -> ModelRc<SharedString> { list(v.into_iter().map(|s| s.as_ref().into()).collect()) }
 fn id_of(w: &What) -> SharedString { serde_json::to_string(w).unwrap_or_default().into() }
@@ -123,6 +176,8 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
     let bin = store.get("settings", "vice").or_else(|| vice::find(home));
     let (ask, asks) = channel();
     let keeper = Keeper::new(Store::open(&file)?, library.clone(), Csdb::new(fetch, gap), home.join(".assembly64/tmp"), place.pictures());
+    let ((search, searches), (reader, told), shared) = (channel(), channel(), Arc::new(Shared::default()));
+    let index = Reader { db: file, library: library.clone(), file: place.index(), shared: shared.clone() };
     let window = Window::new()?;
     let v = Rc::new_cyclic(|me| View {
         window, me: me.clone(), home: home.into(), place: RefCell::new(place), library: RefCell::new(library), vice: RefCell::new(bin), ask,
@@ -133,7 +188,9 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
         pictures: RefCell::default(), clock: Cell::default(), asked: RefCell::default(), wanted: RefCell::default(), picks: RefCell::default(),
         in_box: Rows::new(Page::Box, me), in_party: Rows::new(Page::Tiles, me), versions: Rows::new(Page::Versions, me),
         filter: RefCell::new(Filter { recent: true, ..Default::default() }),
-        running: RefCell::default(), port: Arc::default(), order: RefCell::default(), ordering: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), missing: RefCell::default(), store,
+        running: RefCell::default(), port: Arc::default(), order: RefCell::default(), ordering: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), missing: RefCell::default(),
+        search, reader, shared, in_found: Lines::new(Page::Found, me), in_group: Lines::new(Page::Group, me),
+        looking: RefCell::default(), group: RefCell::default(), family: RefCell::default(), before: RefCell::default(), typed: Cell::default(), fresh: Cell::default(), fresh_group: Cell::default(), reading: Cell::default(), store,
     });
     VIEW.with(|x| *x.borrow_mut() = Rc::downgrade(&v));
     v.connect();
@@ -148,6 +205,9 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
         None => v.say_empty("Looking for updates…", ""),
     }
     std::thread::spawn(move || keeper.run(asks, |n| tell(move |v| v.news(n))));
+    let (at, about) = (index.file.clone(), index.shared.clone());
+    std::thread::spawn(move || indexer::answer(at, about, searches, |r| tell(move |v| v.report(r))));
+    std::thread::spawn(move || index.run(told, |r| tell(move |v| v.report(r))));
     Ok(v)
 }
 
@@ -161,7 +221,7 @@ impl View {
         if !self.window.get_status().is_empty() { return } // a save couldn't be written; the bar says why
         let from = self.place.borrow().clone();
         match place::choose(&from, picked) {
-            Ok(to) => { self.window.set_moving(true); let _ = self.ask.send(Ask::Move { home: self.home.clone(), from, to }); }
+            Ok(to) => { self.window.set_moving(true); self.shared.settled.store(false, Ordering::SeqCst); let _ = self.ask.send(Ask::Move { home: self.home.clone(), from, to }); }
             Err(e) => self.window.set_settings_message(e.to_string().into()),
         }
     }
@@ -180,7 +240,10 @@ impl View {
         });
         act!(on_star, |v, key| v.star(&key));
         act!(on_like, |v, group| v.like(&group));
-        on!(on_search_shelf, |v, t| v.show_shelf(&t));
+        on!(on_search_shelf, |v, t| { v.show_shelf(&t); v.look_for(&t) });
+        act!(on_open_group, |v, name| v.open_group(&name));
+        on!(on_set_found_kind, |v, k| { v.window.set_found_kind(k); let t = v.window.get_shelf_search(); v.look_for(&t) });
+        on!(on_set_group_kind, |v, k| { v.window.set_group_kind(k); let name = v.window.get_group_heading(); v.look_at_group(&name) });
         on!(on_open, |v, id| if let Ok(what) = serde_json::from_str(&id) { v.show(what) });
         on!(on_visit_party, |v| {
             let name = match &*v.what.borrow() { Some(What::Party { name, .. }) => name.clone(), _ => return };
@@ -227,7 +290,8 @@ impl View {
             let folders = dirs::home_dir().map(|h| library::folders(&h)).unwrap_or_default();
             let l = Library { root: p, folders };
             *v.library.borrow_mut() = Some(l.clone());
-            let _ = v.ask.send(Ask::Library(l));
+            let _ = v.ask.send(Ask::Library(l.clone()));
+            let _ = v.reader.send(Tell::Library(l));
             v.show_setups()
         }));
         on!(on_choose_vice, |v| v.choose(true, |v, p| match [p.join("bin"), p].into_iter().find(|d| d.join("x64sc").is_file()) {
@@ -242,6 +306,8 @@ impl View {
         w.set_box_rows(self.in_box.clone().into());
         w.set_tile_rows(self.in_party.clone().into());
         w.set_version_rows(self.versions.clone().into());
+        w.set_found_lines(self.in_found.clone().into());
+        w.set_group_lines(self.in_group.clone().into());
         w.set_email(contact(&self.store).unwrap_or_default().into());
     }
 
@@ -252,6 +318,7 @@ impl View {
         let me = self.me.clone();
         // Tiles ask as they are drawn; send those together.
         looks.start(TimerMode::Repeated, Duration::from_millis(250), move || if let Some(v) = me.upgrade() {
+            if v.typed.get().is_some_and(|t| t.elapsed() < TYPING) { return }
             let w = v.wanted.take();
             if !w.is_empty() { let _ = v.ask.send(Ask::Show(w)); }
         });
@@ -265,12 +332,12 @@ impl View {
     fn news(&self, n: News) {
         match n {
             News::Moved { from, to } => {
-                self.window.set_moving(false);
-                match to.and_then(|to| self.store.reopen(&to.db()).map(|_| to).map_err(|e| e.to_string())) {
-                    Ok(to) => { *self.place.borrow_mut() = to; place::clear(&from); self.window.set_settings_message("Moved".into()) }
-                    Err(e) => self.window.set_settings_message(e.into()),
-                }
-                self.show_setups()
+                // Wait until the index isn't being written, but not here, or the window would freeze.
+                let shared = self.shared.clone();
+                std::thread::spawn(move || {
+                    drop(shared.busy.lock().unwrap_or_else(PoisonError::into_inner));
+                    tell(move |v| v.finish_move(from, to))
+                });
             }
             News::Missing(names) => {
                 let more = names.len().saturating_sub(4);
@@ -279,13 +346,16 @@ impl View {
                 *self.missing.borrow_mut() = names
             }
             News::Shelf => self.show_shelf_again(),
-            News::Updating(on) => self.window.set_updating(on),
-            News::Checked => if self.what.borrow().is_none() {
+            News::Updating(on) => {
+                self.window.set_updating(on);
+                if on { self.shared.settled.store(false, Ordering::SeqCst) } else { self.settle() }
+            }
+            News::Checked => { self.settle(); if self.what.borrow().is_none() {
                 if self.library.borrow().is_none() { self.say_empty("Assembly64 isn't set up on this computer", "This app shows what Assembly64 has downloaded. If you do have it, choose its library folder in Settings.") }
                 else if !self.connected() { self.say_empty("Your library isn't connected", "Connect the drive that Assembly64 downloads to.") }
                 else if self.window.get_updating() { self.say_empty("Your first disk is on its way", "It will appear when Assembly64 has finished updating.") }
                 else { self.say_empty("No disks yet", "Your first disk will appear after Assembly64 next updates.") }
-            },
+            } }
             News::Disc(version) => {
                 self.window.set_busy(false);
                 self.show_shelf_again();
@@ -297,8 +367,16 @@ impl View {
                     if let What::Mixed(version) = &here { self.fill_mixed(version, self.store.get("disc", version).unwrap_or_default()) }
                     self.window.set_disc_starred(shelf::starred(&self.store, &here));
                 } else if open || first {
+                    let (searching, back, looking) = (self.before.borrow().is_some(), self.back.borrow().clone(), self.looking.borrow().clone());
                     self.show(here);
-                    if page == Page::Settings { self.go(page) }
+                    if searching {
+                        // It is there when the search is cleared.
+                        *self.before.borrow_mut() = Some((self.window.get_page(), self.window.get_heading(), vec![]));
+                        *self.back.borrow_mut() = back;
+                        *self.looking.borrow_mut() = looking;
+                        self.window.set_page(page)
+                    }
+                    else if page == Page::Settings { self.go(page) }
                 }
             }
             News::Looked(key) => {
@@ -316,6 +394,150 @@ impl View {
                 self.in_party.set(groups, self.columns())
             }
         }
+    }
+
+    fn finish_move(&self, from: Place, to: Result<Place, String>) {
+        self.window.set_moving(false);
+        match to.and_then(|to| self.store.reopen(&to.db()).map(|_| to).map_err(|e| e.to_string())) {
+            Ok(to) => {
+                let _ = self.reader.send(Tell::Moved { db: to.db(), index: to.index() });
+                let _ = self.search.send(Search::Moved(to.index()));
+                *self.place.borrow_mut() = to;
+                place::clear(&from);
+                self.window.set_settings_message("Moved".into())
+            }
+            Err(e) => self.window.set_settings_message(e.into()),
+        }
+        self.settle();
+        self.show_setups()
+    }
+
+    /// Lets the library be read, unless Assembly64 is changing it or everything is being moved.
+    fn settle(&self) {
+        if self.window.get_moving() { return }
+        self.shared.settled.store(!self.window.get_updating(), Ordering::SeqCst);
+        let _ = self.reader.send(Tell::Look);
+    }
+
+    // Searching
+
+    fn kind(n: i32) -> Option<Kind> { Kind::ALL.get(usize::try_from(n - 1).ok()?).copied() }
+    fn ask_for(&self, q: Query) { let _ = self.search.send(Search::For(q)); }
+
+    /// Searches the library, or goes back to what was open before if there is nothing to search for.
+    fn look_for(&self, text: &str) {
+        let w = &self.window;
+        if plain(text).is_empty() {
+            *self.looking.borrow_mut() = None;
+            let Some((page, heading, back)) = self.before.take() else { return };
+            if matches!(w.get_page(), Page::Found | Page::Group | Page::Versions) {
+                *self.back.borrow_mut() = back;
+                w.set_heading(heading);
+                w.set_page(page);
+                self.redraw(|_| true)
+            } else {
+                // Something else is open in front, such as Settings.
+                let mut back: Vec<_> = back.into_iter().chain([(page, heading)]).collect();
+                while back.last().is_some_and(|b| b.0 == w.get_page()) { back.pop(); }
+                *self.back.borrow_mut() = back;
+            }
+            return
+        }
+        self.typed.set(Some(Instant::now()));
+        self.fresh.set(true);
+        let back = self.back.take();
+        if self.before.borrow().is_none() { *self.before.borrow_mut() = Some((w.get_page(), w.get_heading(), back)) }
+        let q = Query::Text { text: text.into(), kind: Self::kind(w.get_found_kind()) };
+        *self.looking.borrow_mut() = Some(q.clone());
+        w.set_page(Page::Found);
+        self.ask_for(q)
+    }
+    fn open_group(&self, name: &str) {
+        self.window.set_group_kind(0);
+        self.window.set_group_heading(name.into());
+        self.window.set_group_summary("".into());
+        self.in_group.set(vec![]);
+        self.go(Page::Group);
+        self.look_at_group(name)
+    }
+    fn look_at_group(&self, name: &str) {
+        let q = Query::Group { name: name.into(), kind: Self::kind(self.window.get_group_kind()) };
+        *self.group.borrow_mut() = Some(q.clone());
+        self.fresh_group.set(true);
+        self.ask_for(q)
+    }
+
+    fn report(&self, r: Report) {
+        let w = &self.window;
+        match r {
+            Report::Reading(now) => { self.reading.set(now); self.search_again() }
+            Report::Changed(moved) => {
+                *self.starred.borrow_mut() = self.store.all::<Release>(shelf::RELEASES).into_iter().map(|l| l.0).collect();
+                // What is on screen or running still has the old keys.
+                for (old, new) in moved {
+                    let on = self.starred.borrow().contains(&new);
+                    if on { self.starred.borrow_mut().insert(old.clone()); }
+                    let mut known = self.known.borrow_mut();
+                    if let Some(r) = known.get_mut(&old) { r.key = new.clone(); let r = r.clone(); known.entry(new.clone()).or_insert(r); }
+                    if let Some(r) = self.running.borrow_mut().as_mut().filter(|r| r.release.key == old) { r.release.key = new.clone() }
+                    if let Some(r) = self.ordering.borrow_mut().as_mut().filter(|r| r.key == old) { r.key = new }
+                }
+                self.show_shelf_again();
+                self.search_again()
+            }
+            Report::Found(q, f) => match &q {
+                Query::Text { .. } if *self.looking.borrow() == Some(q.clone()) => {
+                    // What was only typed past needn't be looked up.
+                    for r in self.wanted.take() { self.asked.borrow_mut().remove(&r.key); }
+                    self.show_found(f);
+                    // Stay in place if only the library changed.
+                    if self.fresh.take() { w.set_found_stamp(w.get_found_stamp() + 1) }
+                }
+                Query::Group { .. } if *self.group.borrow() == Some(q.clone()) => {
+                    self.remember(f.items.iter().map(|i| &i.release));
+                    w.set_group_summary(plural(f.all_items, "release").into());
+                    self.in_group.set(f.items.into_iter().map(Shown::Item).collect());
+                    if self.fresh_group.take() { w.set_group_stamp(w.get_group_stamp() + 1) }
+                }
+                Query::Versions(family) if self.family.borrow().as_ref() == Some(family) => {
+                    *self.family.borrow_mut() = None;
+                    let Some(first) = f.items.first() else { return };
+                    w.set_versions_heading(format!("Versions of {}", first.release.name).into());
+                    self.remember(f.items.iter().map(|i| &i.release));
+                    self.versions.set(vec![(String::new(), f.items.into_iter().map(|i| Card { releases: vec![i.release], ..Default::default() }).collect())], self.columns());
+                    self.go(Page::Versions)
+                }
+                _ => {}
+            },
+        }
+    }
+    fn search_again(&self) {
+        if let Some(q) = self.looking.borrow().clone() { self.ask_for(q) }
+        if self.window.get_page() == Page::Group { if let Some(q) = self.group.borrow().clone() { self.ask_for(q) } }
+    }
+
+    fn show_found(&self, f: Found) {
+        self.remember(f.items.iter().chain(&f.close).map(|i| &i.release));
+        let nothing = f.items.is_empty() && f.groups.is_empty();
+        let mut says = vec![];
+        if nothing { says.push("Nothing in your library has that name.".to_string()) }
+        else if f.all_items > MOST { says.push(format!("The first {MOST} of {} items. Type more to narrow them down.", f.all_items)) }
+        if let Some((n, of)) = self.reading.get() { says.push(format!("Still reading your library ({n} of {of} collections read), so there may be more.")) }
+        else if self.window.get_updating() { says.push("Assembly64 is updating, so the newest things may be missing.".into()) }
+        else if !self.connected() { says.push("Your library isn't connected, so nothing can be run.".into()) }
+        self.window.set_found_summary(says.join(" ").into());
+        let mut lines = vec![];
+        let mut add = |heading: String, groups: Vec<Group>, items: Vec<Item>| {
+            if groups.is_empty() && items.is_empty() { return }
+            lines.push(Shown::Heading(heading));
+            lines.extend(groups.into_iter().map(Shown::Group));
+            lines.extend(items.into_iter().map(Shown::Item));
+        };
+        let some = f.groups.len();
+        add(if f.all_groups > some { format!("Groups ({some} of {})", f.all_groups) } else { "Groups".into() }, f.groups, vec![]);
+        add(format!("Items ({})", f.all_items), vec![], f.items);
+        add("Close matches".into(), f.close_groups, f.close);
+        self.in_found.set(lines)
     }
 
     fn browse(&self, kind: &str, id: u32) {
@@ -392,7 +614,8 @@ impl View {
     fn say_empty(&self, heading: &str, summary: &str) {
         self.window.set_heading(heading.into());
         self.window.set_summary(summary.into());
-        if self.window.get_page() != Page::Settings { self.window.set_page(Page::Empty) }
+        if let Some(b) = self.before.borrow_mut().as_mut() { *b = (Page::Empty, heading.into(), vec![]) }
+        else if self.window.get_page() != Page::Settings { self.window.set_page(Page::Empty) }
         else { *self.back.borrow_mut() = vec![(Page::Empty, heading.into())] }
     }
 
@@ -411,6 +634,8 @@ impl View {
         let w = &self.window;
         *self.what.borrow_mut() = Some(what.clone());
         self.back.borrow_mut().clear();
+        *self.before.borrow_mut() = None;
+        *self.looking.borrow_mut() = None;
         w.set_selected(id_of(&what));
         w.set_disc_starred(shelf::starred(&self.store, &what));
         let boxes = shelf::boxes(&self.store, "");
@@ -515,6 +740,7 @@ impl View {
     fn redraw(&self, about: impl Fn(&Release) -> bool) {
         if self.picks.borrow().iter().any(|c| c.releases.iter().any(&about)) { self.draw_picks() }
         for r in [&self.in_box, &self.in_party, &self.versions] { r.refresh(&about) }
+        for l in [&self.in_found, &self.in_group] { l.refresh(|s| matches!(s, Shown::Item(i) if about(&i.release))) }
     }
 
     // Stars and hearts
@@ -522,7 +748,7 @@ impl View {
     fn star(&self, key: &str) {
         let Some(r) = self.known.borrow().get(key).cloned() else { return };
         let Ok(on) = shelf::star_release(&self.store, &r) else { return };
-        if on { self.starred.borrow_mut().insert(key.into()); } else { self.starred.borrow_mut().remove(key); }
+        for k in [key, r.key.as_str()] { if on { self.starred.borrow_mut().insert(k.into()); } else { self.starred.borrow_mut().remove(k); } }
         self.redraw(|r| r.key == key);
         self.show_shelf_again()
     }
@@ -548,12 +774,17 @@ impl View {
         let done = if on { self.store.put("liked", group, &true) } else { self.store.remove("liked", group) };
         if done.is_err() { return }
         if on { self.liked.borrow_mut().insert(group.into()); } else { self.liked.borrow_mut().remove(group); }
-        self.redraw(|r| r.group == group)
+        self.redraw(|r| r.group == group);
+        self.in_found.refresh(|s| matches!(s, Shown::Group(g) if g.name == group))
     }
 
     // Running things
 
     fn click(&self, key: &str) {
+        if let Some(f) = key.strip_prefix(FAMILY) {
+            *self.family.borrow_mut() = Some(f.into());
+            return self.ask_for(Query::Versions(f.into()))
+        }
         let Some(first) = key.strip_prefix(VERSIONS) else { return self.run(key, None) };
         let cards = self.in_box.groups.borrow().iter().flat_map(|g| &g.1).find(|c| c.releases[0].key == first).cloned();
         let Some(c) = cards else { return };

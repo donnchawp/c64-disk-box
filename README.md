@@ -11,8 +11,8 @@ You need [Rust](https://rustup.rs). `make help` lists the other commands.
 ## Using it
 
 - **Boxes** on the left hold your disks: favourites, mixed disks and competitions, by year.
-- **★** keeps a disk or a release. **♥** marks a group you like, so future disks pick from it.
 - **★** keeps a release or a whole disk in your favourites. **♥** is for groups: new disks try to include a game from a group you like.
+- **Find anything** at the top left searches your disks and your whole Assembly64 library, by name or group. Click a group to see everything by it. It works offline.
 - **Run** starts VICE. The arrow beside it picks another setup, and that release remembers it.
 - **Disk 1, Disk 2…** along the bottom swap disks while a demo runs. If they are in the wrong order, use **Fix disks**.
 - **↗** opens a release or competition on CSDb in your browser.
@@ -24,11 +24,15 @@ Open the app after Assembly64 updates and before you next restart it, because As
 
 Screenshots, ratings and dates come from [CSDb](https://csdb.dk). [Its rules](https://csdb.dk/webservice/) ask every program to say how to reach you, so nothing is fetched until you type your e-mail address into Settings. It goes only to csdb.dk. The app asks for one thing at a time, one second apart, only for what you are looking at, and keeps the answers. The service is for personal, non-profit use.
 
+## Searching
+
+The first time it opens, the app reads the names of everything in your library in the background, which takes a few minutes. After that it only reads collections that Assembly64 has updated. Assembly64's folders don't always say who made something, so some results have no group, and the same release can appear twice if it isn't certain that both copies are the same.
+
 ## Where things are kept
 
 Everything is in `~/Documents/C64 Disk Box`:
 
-- `Data` has your boxes, stars, setups and settings, including your CSDb e-mail address.
+- `Data` has your boxes, stars, setups and settings, including your CSDb e-mail address. `library.db` in there is the search index, about 300 MB for a full library.
 - `Pictures` has screenshots from CSDb.
 - `Saves` has disks that a game saved to.
 - `VICE` has working files for the VICE that is running.

@@ -2,6 +2,9 @@
 pub mod capture;
 pub mod csdb;
 pub mod discs;
+pub mod folders;
+pub mod index;
+pub mod indexer;
 pub mod library;
 pub mod model;
 pub mod note;

@@ -5,6 +5,8 @@ export struct Tile {
     starred: bool, liked: bool, has-image: bool, image: image,
 }
 export struct Row { header: string, tiles: [Tile] }
+// One line of what a search found: a heading, a group or a release.
+export struct Line { header: string, group: string, count: string, liked: bool, kind: string, tile: Tile }
 export struct Disk { id: string, title: string, subtitle: string, look: int }
 export struct DiskBox { name: string, disks: [Disk] }
 
@@ -26,6 +28,7 @@ export global Do {
     callback star(key: string);
     callback like(group: string);
     callback visit(key: string);
+    callback open-group(name: string);
     in property <[string]> setups;
 }
 
@@ -168,6 +171,54 @@ export component TileView inherits Rectangle {
     when := Text { x: who.x + who.width + (who.width > 0 ? 8px : 0px); y: 161px; text: tile.date; font-size: 13px; color: C.quiet; }
     who := Text { x: 0; y: 161px; width: min(self.preferred-width, 156px - when.preferred-width); text: tile.group; font-size: 13px; color: C.quiet; overflow: elide; }
     if tile.group != "" && tile.versions <= 1: Mark { x: 168px; y: 160px; shape: "♥"; on: tile.liked; lit: #b3364a; label: "Like " + tile.group; tip: tile.liked ? "Stop picking more from " + tile.group : "Pick more from " + tile.group; clicked => { Do.like(tile.group); } }
+}
+
+component Strip inherits Rectangle {
+    callback clicked;
+    in property <string> label;
+    in property <bool> enabled: true;
+    border-radius: 5px; background: t.has-hover && enabled ? #e4e2ee : transparent;
+    accessible-role: button; accessible-label: label; accessible-action-default => { root.clicked(); }
+    t := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; clicked => { root.clicked(); } }
+}
+
+export component GroupLine inherits Rectangle {
+    in property <Line> line;
+    Strip { label: "Everything by " + line.group; clicked => { Do.open-group(line.group); } }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px; spacing: 10px;
+        Text { text: line.group; color: C.ink; font-size: 15px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+        Text { text: line.count; color: C.quiet; font-size: 13px; vertical-alignment: center; min-width: self.preferred-width; }
+        VerticalLayout { alignment: center; Mark { shape: "♥"; on: line.liked; lit: #b3364a; label: "Like " + line.group; tip: line.liked ? "Stop picking more from " + line.group : "Pick more from " + line.group; clicked => { Do.like(line.group); } } }
+        Rectangle { horizontal-stretch: 1; }
+        Text { text: "›"; color: C.quiet; font-size: 20px; vertical-alignment: center; }
+    }
+}
+
+export component ItemLine inherits Rectangle {
+    in property <Line> line;
+    property <Tile> tile: line.tile;
+    Strip { enabled: !tile.empty; label: tile.versions > 1 ? "Versions of " + tile.name : "Run " + tile.name; clicked => { Do.run(tile.key); } }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px; spacing: 10px;
+        VerticalLayout {
+            alignment: center; horizontal-stretch: 1; min-width: 60px;
+            Text { text: tile.name; color: C.ink; font-size: 14px; font-weight: 700; overflow: elide; }
+            HorizontalLayout { alignment: start; Text { text: line.kind + (tile.group != "" ? ", " + tile.group : "") + (tile.date != "" ? ", " + tile.date : ""); color: C.quiet; font-size: 13px; overflow: elide; } }
+        }
+        if tile.has-image: VerticalLayout { alignment: center; Rectangle { width: 58px; height: 41px; border-radius: 2px; clip: true; background: #000; Image { width: 100%; height: 100%; source: tile.image; image-fit: contain; image-rendering: pixelated; } } }
+        if tile.ai: VerticalLayout { alignment: center; Tag { text: "AI"; paper: #d8d4e6; } }
+        if tile.versions <= 1: VerticalLayout { alignment: center; HorizontalLayout {
+            if tile.on-csdb: Mark { shape: "↗"; unlit: C.blue; label: "Open " + tile.name + " on CSDb"; tip: "Open on CSDb"; clicked => { Do.visit(tile.key); } }
+            if tile.group != "": Mark { shape: "♥"; on: tile.liked; lit: #b3364a; label: "Like " + tile.group; tip: tile.liked ? "Stop picking more from " + tile.group : "Pick more from " + tile.group; clicked => { Do.like(tile.group); } }
+            Mark { shape: "★"; on: tile.starred; lit: #c08a00; label: "Favourite " + tile.name; tip: tile.starred ? "Remove from favourites" : "Add to favourites"; clicked => { Do.star(tile.key); } }
+        } }
+        VerticalLayout {
+            width: 104px; alignment: center;
+            if !tile.empty: Btn { height: 30px; pad: 8px; strong: tile.versions <= 1; text: tile.versions > 1 ? tile.versions + " versions" : "Run"; clicked => { Do.run(tile.key); } }
+            if tile.empty: Text { text: "No files in Assembly64"; color: C.quiet; font-size: 12px; wrap: word-wrap; horizontal-alignment: center; }
+        }
+    }
 }
 
 // One release on the mixed disc.

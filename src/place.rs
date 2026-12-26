@@ -1,5 +1,5 @@
 //! The one folder that holds everything the app keeps.
-use crate::store::Store;
+use crate::{index::Index, store::Store};
 use anyhow::{bail, Context, Result};
 use std::{fs, path::{Path, PathBuf}};
 
@@ -9,6 +9,7 @@ const NAME: &str = "C64 Disk Box";
 pub struct Place(pub PathBuf);
 impl Place {
     pub fn db(&self) -> PathBuf { self.0.join("Data/disks.db") }
+    pub fn index(&self) -> PathBuf { self.0.join("Data/library.db") }
     pub fn pictures(&self) -> PathBuf { self.0.join("Pictures") }
     pub fn saves(&self) -> PathBuf { self.0.join("Saves") }
     /// Working files for the VICE that is running. Never worth keeping.
@@ -79,6 +80,8 @@ pub fn copy(s: &Store, from: &Place, to: &Place) -> Result<()> {
     if let Some(p) = ours.iter().find(|p| p.exists()) { bail!("{} is already there", p.display()) }
     let done = copy_dir(&from.pictures(), &to.pictures()).and_then(|_| copy_dir(&from.saves(), &to.saves())).and_then(|_| s.copy_to(&to.db()));
     if done.is_err() { for d in ours { let _ = fs::remove_dir_all(d); } }
+    // Only saves time. Without it, the library is read again.
+    else if from.index().is_file() && Index::look_at(&from.index()).and_then(|i| i.copy_to(&to.index())).is_err() { Index::delete(&to.index()) }
     done
 }
 

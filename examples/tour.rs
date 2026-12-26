@@ -82,6 +82,36 @@ fn main() -> Result<()> {
         w.invoke_open_settings();
         wait(700).await;
         shot(&tour, &out, "8-settings");
+        w.invoke_back();
+        let find = |t: &str| { w.set_shelf_search(t.into()); w.invoke_search_shelf(t.into()) };
+        for (n, t) in ["fairlight", "uridium", "edge of disgrase", "commando"].iter().enumerate() {
+            find(t);
+            wait(2500).await;
+            println!("\"{t}\": {}", w.get_found_summary());
+            shot(&tour, &out, &format!("9-{n}-search"));
+        }
+        find("uridium");
+        wait(1000).await;
+        let many = w.get_found_lines().iter().find(|l| l.tile.versions > 1);
+        if let Some(l) = many { w.global::<Do>().invoke_run(l.tile.key); wait(1500).await; println!("{}", w.get_versions_heading()); shot(&tour, &out, "9-versions"); w.invoke_back(); }
+        find("fairlight");
+        w.global::<Do>().invoke_open_group("Fairlight".into());
+        wait(2500).await;
+        shot(&tour, &out, "9-group");
+        // One of each, in the real VICE, while the library may still be being read.
+        for (t, kind) in [("legacy", "Demos"), ("uridium +", "Games"), ("commando", "Music")] {
+            find(t);
+            wait(1500).await;
+            let Some(l) = w.get_found_lines().iter().find(|l| l.kind == kind && l.tile.versions == 1 && !l.tile.empty) else { println!("nothing to run for {t}"); continue };
+            let started = std::time::Instant::now();
+            w.global::<Do>().invoke_run(l.tile.key.clone());
+            println!("run {} ({}): took {:.1?}, playing {}, says {:?}, {}", l.tile.name, l.kind, started.elapsed(), w.get_playing(), w.get_status(), w.get_found_summary());
+            wait(5000).await;
+            println!("   still running after five seconds: {}", w.get_playing());
+            w.invoke_close_vice();
+        }
+        find("");
+        println!("cleared: {:?}", w.get_page());
         println!("done");
         let _ = slint::quit_event_loop();
     }).map_err(|e| anyhow::anyhow!("{e}"))?;

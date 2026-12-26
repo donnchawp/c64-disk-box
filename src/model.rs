@@ -46,11 +46,12 @@ impl Kind {
 
     pub fn of_collection(name: &str) -> Kind {
         let has = |s| name.contains(s);
-        if has("demos") { Kind::Demo }
-        else if has("games") || has("easyflash") { Kind::Game }
+        // Before the rest, because these are the tunes from demos and games.
+        if has("HVSC") || has("sid") || has("music") { Kind::Music }
+        else if has("demos") { Kind::Demo }
+        else if has("games") || has("easyflash") || ["Assembly64-crt", "Blast-from-the-past", "C64Tapes-org", "OneLoad64"].contains(&name) { Kind::Game }
         else if has("graphics") { Kind::Graphics }
-        else if has("music") { Kind::Music }
-        else if has("tools") { Kind::Tool }
+        else if has("tools") || has("utils") { Kind::Tool }
         else if has("discmags") { Kind::Discmag }
         else if has("intros") { Kind::Intro }
         else { Kind::Other }
@@ -86,7 +87,7 @@ pub fn merge(entries: Vec<Entry>) -> Vec<Release> {
     let mut at: HashMap<String, usize> = HashMap::new();
     let mut out: Vec<Release> = vec![];
     for e in entries {
-        let key = e.id.map(|i| i.to_string()).unwrap_or_else(|| format!("{}|{}", e.name, e.group).to_lowercase());
+        let key = e.id.map(|i| i.to_string()).unwrap_or_else(|| crate::index::name_key(Kind::of_collection(&e.collection), &e.name, &e.group));
         let kind = Kind::of_collection(&e.collection);
         match at.get(&key) {
             Some(&i) => { out[i].kind = out[i].kind.min(kind); out[i].entries.push(e) }

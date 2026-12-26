@@ -1,5 +1,5 @@
 use super::touch;
-use crate::{place::*, store::Store};
+use crate::{index::Index, place::*, store::Store};
 use std::{fs, path::Path};
 
 fn fill(p: &Place) -> Store {
@@ -86,4 +86,15 @@ fn choosing_a_folder_in_use_makes_one_inside_it() {
     assert_eq!((pick(&now.saves()), pick(&d.path().join("Documents"))), (None, None));
     fill(&Place(d.path().join("Photos/C64 Disk Box")));
     assert_eq!(pick(&d.path().join("Photos")), None);
+}
+
+#[test]
+fn the_index_moves_too_so_the_library_is_not_read_again() {
+    let d = tempfile::tempdir().unwrap();
+    let (old, new) = (Place(d.path().join("Old")), Place(d.path().join("New")));
+    let s = fill(&old);
+    let i = Index::open(&old.index()).unwrap();
+    i.replace("CSDB-demos", "5.1.2", &[]).unwrap();
+    copy(&s, &old, &new).unwrap();
+    assert_eq!(Index::open(&new.index()).unwrap().marks()["CSDB-demos"], "5.1.2");
 }

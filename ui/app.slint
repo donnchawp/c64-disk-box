@@ -1,10 +1,10 @@
 import { Palette, ScrollView, ListView, LineEdit, ComboBox } from "std-widgets.slint";
-import { Tile, Row, Disk, DiskBox, C, Do, Btn, Mark, Pick, TileView, BoxView, BarMenu, Link } from "parts.slint";
+import { Tile, Row, Line, GroupLine, ItemLine, Disk, DiskBox, C, Do, Btn, Mark, Pick, TileView, BoxView, BarMenu, Link } from "parts.slint";
 export { Do }
 export struct SetupRow { name: string, about: string, fixed: bool }
 export struct KindRow { kind: string, setup: string }
 export struct FileRow { name: string, disk: int }
-export enum Page { mixed, box, tiles, versions, settings, disks, empty }
+export enum Page { mixed, box, tiles, versions, settings, disks, empty, found, group }
 
 component Chip inherits Rectangle {
     in property <string> text; in property <bool> on; callback clicked;
@@ -25,12 +25,31 @@ component Tiles inherits ListView {
         for t[i] in r.tiles: TileView { x: 32px + i * 212px; y: 0; tile: t; }
     }
 }
+component Lines inherits ListView {
+    in property <[Line]> lines;
+    in property <int> stamp;
+    changed stamp => { self.content-y = 0; }
+    for l in lines: Rectangle {
+        height: l.header != "" ? 42px : l.group != "" ? 40px : 50px;
+        if l.header != "": Text { x: 32px; y: 14px; text: l.header; font-size: 18px; font-weight: 700; color: C.ink; }
+        if l.group != "": GroupLine { x: 20px; width: parent.width - 48px; line: l; }
+        if l.header == "" && l.group == "": ItemLine { x: 20px; width: parent.width - 48px; line: l; }
+    }
+}
+component Kinds inherits HorizontalLayout {
+    in property <[string]> kinds;
+    in property <int> kind;
+    callback pick(int);
+    spacing: 6px; alignment: start;
+    for k[i] in kinds: Btn { height: 28px; pad: 10px; strong: false; on: i == kind; text: k; clicked => { root.pick(i); } }
+}
 component Heading inherits Text { font-size: 30px; font-weight: 700; color: C.ink; overflow: elide; vertical-alignment: center; }
 component Head2 inherits Text { font-size: 18px; font-weight: 700; color: C.ink; }
 component Plain inherits Text { font-size: 14px; color: C.quiet; wrap: word-wrap; }
 
 export component App inherits Window {
     title: "C64 Disk Box";
+    icon: @image-url("icon/icon.png");
     preferred-width: 1200px; preferred-height: 860px; min-width: 780px; min-height: 480px;
     background: C.desk;
 
@@ -61,6 +80,15 @@ export component App inherits Window {
     in property <bool> recent: true;
     in property <bool> hide-ai;
     in property <string> box-summary;
+    in property <[Line]> found-lines;
+    in property <string> found-summary;
+    in property <int> found-kind;
+    in property <int> found-stamp;
+    in property <[Line]> group-lines;
+    in property <string> group-heading;
+    in property <string> group-summary;
+    in property <int> group-kind;
+    in property <int> group-stamp;
 
     in property <string> status;
     in property <bool> playing;
@@ -91,6 +119,8 @@ export component App inherits Window {
     in property <[FileRow]> disk-files;
 
     callback search-shelf(string);
+    callback set-found-kind(int);
+    callback set-group-kind(int);
     callback open(string);
     callback back();
     callback another();
@@ -128,7 +158,7 @@ export component App inherits Window {
             Rectangle { x: parent.width - 1px; width: 1px; background: C.case-dark; }
             VerticalLayout {
                 padding-top: 12px; padding-bottom: 10px; spacing: 6px;
-                HorizontalLayout { padding-left: 12px; padding-right: 14px; LineEdit { text <=> root.shelf-search; placeholder-text: "Find a disk"; edited(t) => { root.search-shelf(t); } } }
+                HorizontalLayout { padding-left: 12px; padding-right: 14px; LineEdit { text <=> root.shelf-search; placeholder-text: "Find anything"; edited(t) => { root.search-shelf(t); } } }
                 if updating: Text { x: 14px; width: 190px; height: 48px; text: "Assembly64 is still updating. Your new disk will be ready when it finishes."; color: C.ink; font-size: 12px; wrap: word-wrap; }
                 ScrollView {
                     content-width: self.visible-width; content-height: shelf.preferred-height;
@@ -218,6 +248,26 @@ export component App inherits Window {
                     visible: page == Page.versions; width: 100%; height: 100%;
                     HorizontalLayout { padding: 32px; padding-bottom: 18px; spacing: 12px; vertical-stretch: 0; Btn { strong: false; text: "Back"; clicked => { root.back(); } } Heading { text: versions-heading; horizontal-stretch: 1; } }
                     Tiles { rows: version-rows; }
+                }
+                VerticalLayout {
+                    visible: page == Page.found; width: 100%; height: 100%;
+                    VerticalLayout {
+                        padding: 32px; padding-bottom: 10px; spacing: 12px; vertical-stretch: 0;
+                        HorizontalLayout { spacing: 12px; Heading { text: "Found in your library"; horizontal-stretch: 1; } Btn { strong: false; text: "Clear search"; clicked => { root.shelf-search = ""; root.search-shelf(""); } } }
+                        Kinds { kinds: kinds; kind: found-kind; pick(i) => { root.set-found-kind(i); } }
+                        Plain { text: found-summary; }
+                    }
+                    Lines { lines: found-lines; stamp: found-stamp; }
+                }
+                VerticalLayout {
+                    visible: page == Page.group; width: 100%; height: 100%;
+                    VerticalLayout {
+                        padding: 32px; padding-bottom: 10px; spacing: 12px; vertical-stretch: 0;
+                        HorizontalLayout { spacing: 12px; Btn { strong: false; text: "Back"; clicked => { root.back(); } } Heading { text: group-heading; horizontal-stretch: 1; } }
+                        Kinds { kinds: kinds; kind: group-kind; pick(i) => { root.set-group-kind(i); } }
+                        Plain { text: group-summary; }
+                    }
+                    Lines { lines: group-lines; stamp: group-stamp; }
                 }
                 if page == Page.empty: VerticalLayout {
                     padding: 60px; spacing: 14px; alignment: center;

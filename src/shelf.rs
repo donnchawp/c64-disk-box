@@ -55,6 +55,46 @@ fn mixed_key(version: &str, d: &Disc) -> String {
 }
 fn party_key(version: &str, name: &str) -> String { format!("{version}|{name}") }
 
+/// Follows releases that are now known by another key, usually because CSDb's number for them has turned up.
+/// Gives the old and new keys of those that had anything to move.
+pub fn follow(s: &Store, new_key: &dyn Fn(&str) -> Option<String>) -> Result<Vec<(String, String)>> {
+    let mut moved = vec![];
+    for (old, mut r) in s.all::<Release>(RELEASES) {
+        let Some(new) = new_key(&old) else { continue };
+        r.id = new.parse().ok().or(r.id);
+        for e in &mut r.entries { e.id = r.id }
+        r.key = new.clone();
+        if !s.has(RELEASES, &new) { s.put(RELEASES, &new, &r)? }
+        s.remove(RELEASES, &old)?;
+        moved.push((old, new));
+    }
+    // A disk that VICE has now must be saved where the next run will look, unless there are already saves in both places.
+    for (copy, mut out) in s.all::<serde_json::Value>("disk in use") {
+        let Some((key, file)) = out["key"].as_str().and_then(|k| k.split_once('\n')).map(|(k, f)| (k.to_string(), f.to_string())) else { continue };
+        let Some(new) = new_key(&key) else { continue };
+        let (was, now) = (format!("{key}\n{file}"), format!("{new}\n{file}"));
+        if s.has("saved disk", &was) && s.has("saved disk", &now) { continue }
+        out["key"] = now.into();
+        s.put("disk in use", &copy, &out)?;
+        moved.push((key, new));
+    }
+    // Everything else the person has decided about a release. Saves also name the file.
+    for space in ["release setup", "disks", "saved disk"] {
+        for (old, value) in s.all::<serde_json::Value>(space) {
+            let (key, rest) = old.split_once('\n').map_or((old.as_str(), String::new()), |(k, f)| (k, format!("\n{f}")));
+            let Some(now) = new_key(key) else { continue };
+            let new = format!("{now}{rest}");
+            if s.has(space, &new) { continue }
+            s.put(space, &new, &value)?;
+            s.remove(space, &old)?;
+            moved.push((key.into(), now));
+        }
+    }
+    moved.sort();
+    moved.dedup();
+    Ok(moved)
+}
+
 /// Adds or removes a star, and says whether there is one now.
 fn toggle<T: Serialize>(s: &Store, space: &str, key: &str, value: &T) -> Result<bool> {
     if s.has(space, key) { s.remove(space, key)?; return Ok(false) }

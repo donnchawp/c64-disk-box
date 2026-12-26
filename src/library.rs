@@ -28,21 +28,27 @@ impl Library {
 
     /// The folder holding this release, preferring one that has something to run.
     pub fn find(&self, r: &Release) -> Option<PathBuf> {
+        let spot = self.spot(r)?;
+        if spot.is_file() { spot.parent().map(Path::to_path_buf) } else { Some(spot) }
+    }
+
+    /// Its folder, or its file if it is a tune that shares a folder with others.
+    fn spot(&self, r: &Release) -> Option<PathBuf> {
         let dirs: Vec<PathBuf> = r.entries.iter().filter_map(|e| {
             let inside = Path::new(&e.path);
             // A list must not lead outside the library.
             if !inside.components().all(|c| matches!(c, Component::Normal(_))) { return None }
             let base = self.root.join(self.folders.get(&e.collection)?);
             let direct = base.join(inside);
-            if direct.is_dir() { return Some(direct) }
+            if direct.exists() { return Some(direct) }
             range_folders(&base, &e.path).into_iter().map(|d| d.join(inside)).find(|d| d.is_dir())
         }).collect();
-        dirs.iter().find(|d| !playable(d).is_empty()).or(dirs.first()).cloned()
+        dirs.iter().find(|d| d.is_file() || !playable(d).is_empty()).or(dirs.first()).cloned()
     }
 
     /// Everything VICE can run, best first.
     pub fn files(&self, r: &Release) -> Vec<PathBuf> {
-        let mut files = self.find(r).map(|d| playable(&d)).unwrap_or_default();
+        let mut files = self.spot(r).map(|d| if d.is_file() { vec![d] } else { playable(&d) }).unwrap_or_default();
         // A tune is best in the SID player, even when it also comes as a program.
         if r.kind == Kind::Music { files.sort_by_key(|f| extension(f) != "sid") }
         files
@@ -105,9 +111,13 @@ pub fn new_titles(old: &Snapshot, new: &Snapshot) -> Vec<(String, String)> {
 
 /// Assembly64 splits games by first letter, then into folders such as "BOMB - BOOM".
 fn range_folders(base: &Path, path: &str) -> Vec<PathBuf> {
-    let first = path.chars().next().unwrap_or('_').to_ascii_uppercase();
-    let likely = if first.is_ascii_digit() { "0-9".into() } else if first.is_ascii_alphabetic() { first.to_string() } else { "_Other".into() };
-    [likely.as_str(), "_Other"].iter().flat_map(|l| subfolders(&base.join(l))).collect()
+    [shelf_letter(path).as_str(), "_Other"].iter().flat_map(|l| subfolders(&base.join(l))).collect()
+}
+
+/// The letter folder a title is filed under.
+pub fn shelf_letter(title: &str) -> String {
+    let first = title.chars().next().unwrap_or('_').to_ascii_uppercase();
+    if first.is_ascii_digit() { "0-9".into() } else if first.is_ascii_alphabetic() { first.to_string() } else { "_Other".into() }
 }
 
 fn names(dir: &Path) -> Vec<String> {
