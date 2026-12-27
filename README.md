@@ -6,6 +6,8 @@ So this makes me a disk. Every time Assembly64 updates you get one demo, two gam
 
 If you don't fancy what's on it, click **Make me another disk** and you'll get a different demo and games from the same update. Everything else that arrived is in the box behind the disk, if you'd rather look through it all yourself.
 
+![A disk made from the update of 26 December 2026, with a demo by Censor Design and games from Triad and Bad Karma](docs/images/disk.png)
+
 You'll need Assembly64, because it does all the downloading, and VICE 3.9. I've only tried this on a Mac so far.
 
 ## Installing it
@@ -31,6 +33,10 @@ The first time you open it, macOS will ask if it can use your Documents folder, 
 - **Disk 1, Disk 2…** along the bottom swap disks while a demo is running. If they're in the wrong order, click **Fix disks**.
 - **↗** opens the release or competition on CSDb in your browser.
 
+Here's X2026, with everything in the order it came:
+
+![The X2026 competition, with a screenshot, group and place for each entry](docs/images/competition.png)
+
 Some demos come with a `.reu` file, which is what goes in a memory expansion. VICE gets one for that run. If there are a few of them you can pick one in the bar.
 
 **Settings** has your VICE setups, and you can choose which one runs demos, games and so on. You can add your own with a config file, a cartridge, or both. Tapes have their own setting. I use a DolphinDOS ROM and it can't load tapes, so I needed a separate setup for them. The app never changes your saved VICE settings.
@@ -46,6 +52,8 @@ The library doesn't say when a game came out, so the app looks for its music in 
 ## Intro show
 
 This plays random crack intros, one after another, until you stop it. You won't see the same one twice until you've seen them all. I have over 13,000 of them, so that'll take a while..
+
+![Twelve crack intros, from groups like Onslaught, Triumwyrat, Excess and Laxity](docs/images/intros.png)
 
 Click **Next** to skip one or **Stay** to keep watching it. If you like one, star it and you'll find it in Favourites. You'll need the C64ORG or CSDb intros collection in Assembly64.
 
@@ -83,5 +91,7 @@ The app only reads Assembly64's folders and never writes to them. If a collectio
 ## Licence
 
 GPL-3.0-only. There are no games, ROMs or cartridges in here.
+
+The demos, games and intros in the screenshots belong to the people who made them.
 
 If something breaks, or you have an idea for it, open an issue and tell me about it.
