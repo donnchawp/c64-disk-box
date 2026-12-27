@@ -27,7 +27,8 @@ The first time you open it, macOS will ask if it can use your Documents folder, 
 - **What's new** on the left has everything from the latest Assembly64 update: a mixed disk, and any competitions that got new entries. The next update takes its place, so star a disk if you want to keep it.
 - **★** keeps a release, or a whole disk, in your favourites.
 - **♥** is for groups. If you like a group, new disks will try to include one of their games.
-- **Find anything** at the top left searches your disks, the competitions and your whole Assembly64 library by name or group. Click a group to see everything they did. It works offline.
+- **Click a group's name** anywhere to see everything of theirs in your library.
+- **Find anything** at the top left searches your disks, the competitions and your whole Assembly64 library by name or group. It works offline.
 - **Competitions** shows every competition in your library, a year at a time. Open one to see who came where, and to get to the same party in other years. If the latest update added to one, it says **New** beside it.
 - **Run** starts VICE. Use the arrow beside it to pick a different setup, and it'll remember that for the release.
 - **Disk 1, Disk 2…** along the bottom swap disks while a demo is running. If they're in the wrong order, click **Fix disks**.
