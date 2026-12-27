@@ -1,5 +1,5 @@
 //! Everything slow: watching for updates, making discs and asking CSDb.
-use crate::{capture::{day, read_zip, Captured}, csdb::{remembered, screenshot_name, Csdb, Event, Fetch}, discs::{competitions, make_disc, Disc, Rng, Source}, library::{new_titles, Library, Snapshot, GAMES}, model::{merge, Details, Entry, Release}, party::{competition, entrants, holds_parties, spot, Entrant}, place::{self, Place}, store::{version_number, Store}};
+use crate::{capture::{day, read_zip, Captured}, csdb::{remembered, screenshot_name, Csdb, Event, Fetch, Linked}, discs::{competitions, make_disc, Disc, Rng, Source}, library::{new_titles, Library, Snapshot, GAMES}, model::{merge, Details, Entry, Release}, party::{competition, entrants, holds_parties, same_name, spot, Entrant}, place::{self, Place}, store::{version_number, Store}};
 use anyhow::{bail, Context, Result};
 use std::{collections::{HashMap, HashSet, VecDeque}, fs, path::PathBuf, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
 
@@ -18,6 +18,8 @@ pub enum News {
     /// Something new is known about this release.
     Looked(String),
     Party { year: i32, name: String, compos: Vec<(String, Vec<Entrant>)> },
+    /// Whether a link that was pasted for a competition could be used.
+    Linked { year: i32, name: String, result: Result<(), String> },
     Moved { from: Place, to: Result<Place, String> },
     /// Installed collections whose folders have gone. Empty when all is well again.
     Missing(Vec<String>),
@@ -35,6 +37,8 @@ pub enum Ask {
     /// Releases that have just come on screen; these go first.
     Show(Vec<Release>),
     Party { year: i32, name: String, version: Option<String> },
+    /// Which competition on CSDb this is, as the person says.
+    Link { year: i32, name: String, version: Option<String>, link: Linked },
     Library(Library),
     /// Copies everything to another folder and carries on there.
     Move { home: PathBuf, from: Place, to: Place },
@@ -61,6 +65,8 @@ struct LookUp {
     number: Option<u32>,
     /// The number was kept by name alone, as older versions did.
     by_name: bool,
+    /// The person said which it is, and wants to know if that worked.
+    pasted: bool,
     /// Releases that were in it, the best to ask about last.
     releases: Vec<u32>,
 }
@@ -210,19 +216,37 @@ impl<F: Fetch> Keeper<F> {
 
     /// Asks CSDb one thing about a competition, and says whether that was the last.
     fn look_up(&mut self, l: &mut LookUp, tell: &impl Fn(News)) -> bool {
+        let done = self.next_look_up(l, tell);
+        if l.pasted { match &done {
+            Ok(false) => {}
+            d => tell(News::Linked { year: l.party.year, name: l.party.name.clone(), result: d.as_ref().map(|_| ()).map_err(|e| e.to_string()) }),
+        } }
+        done.unwrap_or(true)
+    }
+    fn next_look_up(&mut self, l: &mut LookUp, tell: &impl Fn(News)) -> Result<bool> {
         if let Some(id) = l.number.take() {
-            let Some(e) = self.try_csdb(|c, s| c.event(s, id)) else { return true };
+            let e = self.csdb.event(&self.store, id)?;
             // Two parties in different years may have the same name.
             let held = e.date.as_deref().and_then(|d| d.get(..4)?.parse::<i32>().ok());
-            if l.by_name && held.is_some_and(|y| y != l.party.year) { l.by_name = false; return false }
-            let _ = self.store.put("party", &competition(l.party.year, &l.party.name), &e.id);
+            let other_year = held.is_some_and(|y| y != l.party.year);
+            if l.by_name && other_year { l.by_name = false; return Ok(false) }
+            // Places alone would match any party, and give everything the wrong title.
+            if l.pasted && (other_year || !same_name(&e.name, &l.party.name)) { bail!("That is {}{}, not {} in {}.", e.name, held.map(|y| format!(" in {y}")).unwrap_or_default(), l.party.name, l.party.year) }
+            self.store.put("party", &competition(l.party.year, &l.party.name), &e.id)?;
             for x in &e.entries { if let Some(u) = &x.image_url { let _ = self.store.put("picture", &x.id.to_string(), u); } }
             tell(l.party.entries(self.library.as_ref(), Some(&e)));
-            return true
+            return Ok(true)
         }
-        let Some(id) = l.releases.pop() else { return true };
-        l.number = self.try_csdb(|c, s| c.release(s, id)).and_then(|r| r.1);
-        false
+        let Some(id) = l.releases.pop() else {
+            if l.pasted { bail!("CSDb doesn't say which party that release was at.") }
+            return Ok(true)
+        };
+        match self.csdb.release(&self.store, id) {
+            Ok(r) => l.number = r.1,
+            Err(e) if l.pasted => return Err(e),
+            Err(_) => {}
+        }
+        Ok(false)
     }
 
     /// Works until the window closes. CSDb is only asked about what is viewed, never the whole update.
@@ -253,7 +277,11 @@ impl<F: Fetch> Keeper<F> {
                     // The newest list is the likeliest to be right.
                     let mut releases: Vec<u32> = p.listed.iter().rev().filter_map(|r| r.id).take(3).collect();
                     releases.reverse();
-                    party = Some(LookUp { by_name: sure.is_none() && number.is_some(), number, releases, party: p })
+                    party = Some(LookUp { by_name: sure.is_none() && number.is_some(), number, releases, pasted: false, party: p })
+                }
+                Ok(Ask::Link { year, name, version, link }) => {
+                    let (number, releases) = match link { Linked::Event(n) => (Some(n), vec![]), Linked::Release(n) => (None, vec![n]) };
+                    party = Some(LookUp { party: Party::new(&self.store, year, &name, version), number, by_name: false, pasted: true, releases })
                 }
                 Ok(Ask::Library(l)) => { self.library = Some(l); self.recheck = true; looked = None }
                 Ok(Ask::Move { home, from, to }) => {

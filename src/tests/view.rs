@@ -67,6 +67,10 @@ impl Fetch for Csdb {
         std::thread::sleep(Duration::from_millis(self.slow));
         if url.contains("/gfx/") { let mut b = std::io::Cursor::new(vec![]); image::DynamicImage::new_rgb8(8, 8).write_to(&mut b, image::ImageFormat::Png)?; return Ok(b.into_inner()) }
         let id = url.split("id=").nth(1).unwrap().split('&').next().unwrap();
+        if url.contains("type=event") {
+            let entry = |id, name, place| format!("<Release><ID>{id}</ID><Name>{name}</Name><Achievement><Place>{place}</Place></Achievement><ScreenShot>https://csdb.dk/gfx/releases/5000/{id}.png</ScreenShot></Release>");
+            return Ok(format!("<CSDbData><Event><ID>{id}</ID><Name>Zoo 2026</Name><StartYear>2026</StartYear><Compo><Type>C64 Music</Type><Releases>{}{}</Releases></Compo></Event></CSDbData>", entry(5003, "Dream", 3), entry(5005, "Real", 5)).into())
+        }
         if self.no_picture { return Ok(format!("<CSDbData><Release><ID>{id}</ID><ReleaseYear>{}</ReleaseYear></Release></CSDbData>", year()).into()) }
         Ok(format!("<CSDbData><Release><ID>{id}</ID><ReleaseYear>{}</ReleaseYear><ScreenShot>https://csdb.dk/gfx/releases/0/{id}.png</ScreenShot></Release></CSDbData>", year()).into())
     }
@@ -757,5 +761,26 @@ fn a_release_with_only_a_memory_image_says_its_program_is_missing() {
         let lacks = |n: &str| v.window.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).find(|t| t.name == n).map(|t| (t.empty, t.lacks.to_string()));
         s.until("both notes", || lacks("Group1") == Some((true, "Program missing".into())) && lacks("Group2") == Some((true, "No files in Assembly64".into())));
         assert_eq!(lacks("Group4").map(|l| l.0), Some(false));
+    })
+}
+
+#[test]
+fn adding_a_csdb_link_brings_a_competitions_titles_and_pictures() {
+    on_stage(|s| {
+        let w = with_competitions();
+        set_contact(&w.store(), "me@example.org").unwrap();
+        let v = at_competitions(s, &w);
+        click(&v, "Zoo 2026");
+        s.until("its title", || tiles(&v).len() == 6 && tiles(&v)[2] == "Dream");
+        assert!(v.window.get_can_link() && !v.window.get_party_on_csdb());
+        v.window.global::<Do>().invoke_star(tile(&v, "Dream").0);
+        v.window.invoke_add_link("no idea".into());
+        assert!(!v.window.get_link_message().is_empty() && v.window.get_can_link());
+        v.window.invoke_add_link("3485".into());
+        let pictures = || v.window.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).filter(|t| t.has_image).map(|t| t.name.to_string()).collect::<Vec<_>>();
+        s.until("pictures", || pictures() == ["Dream", "Real"]);
+        assert!(!v.window.get_can_link() && v.window.get_party_on_csdb());
+        // The favourite has its picture too.
+        assert_eq!(w.store().all::<crate::model::Release>("starred release")[0].1.id, Some(5003));
     })
 }

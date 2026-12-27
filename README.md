@@ -32,6 +32,8 @@ The first time it opens, the app reads the names of everything in your library i
 
 Competition folders only name the group. When you open a competition, the app looks for the same files elsewhere in your library to find each title. If it isn't sure, it shows the group instead.
 
+Assembly64 only gives CSDb numbers for its latest update, so most competitions open without screenshots. **Add CSDb link** on a competition's page fixes that one: paste the address of its page on CSDb, or any of its entries, or type the event's number. The app checks that it is the right party and year.
+
 ## Where things are kept
 
 Everything is in `~/Documents/C64 Disk Box`:

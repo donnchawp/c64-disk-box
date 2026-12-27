@@ -1,5 +1,5 @@
 //! The window: shows what the store knows and passes slow work to the worker.
-use crate::{capture::day, csdb::{all_remembered, contact, page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, index::{plain, Competition, Found, Group, Item, Query, MOST}, indexer::{self, Reader, Report, Search, Shared, Tell}, library::{self, Library}, model::*, note, party::{competition, Entrant}, place::{self, Place}, saves, shelf::{self, What}, sides::{is_disk, sides}, store::Store, titles::{self, named_by_csdb, place_of, Job, Titled}, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News, Party}};
+use crate::{capture::day, csdb::{all_remembered, contact, known_event, linked, page, search_page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, index::{plain, Competition, Found, Group, Item, Query, MOST}, indexer::{self, Reader, Report, Search, Shared, Tell}, library::{self, Library}, model::*, note, party::{competition, Entrant}, place::{self, Place}, saves, shelf::{self, What}, sides::{is_disk, sides}, store::Store, titles::{self, named_by_csdb, place_of, Job, Titled}, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News, Party}};
 use anyhow::{Context, Result};
 use slint::{ComponentHandle, Image, Model, ModelNotify, ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, rc::{Rc, Weak}, sync::{atomic::{AtomicU16, Ordering}, mpsc::{channel, Sender}, Arc, PoisonError}, time::{Duration, Instant, SystemTime}};
@@ -47,7 +47,8 @@ pub struct View {
     starred: RefCell<HashSet<String>>,
     pictures: RefCell<HashMap<String, (Image, u64)>>,
     clock: Cell<u64>,
-    asked: RefCell<HashMap<String, Instant>>,
+    /// By key and CSDb's number, because there is more to ask once that turns up.
+    asked: RefCell<HashMap<(String, Option<u32>), Instant>>,
     wanted: RefCell<Vec<Release>>,
     picks: RefCell<Vec<Card>>,
     in_box: Rc<Rows>,
@@ -286,6 +287,8 @@ impl View {
             let id = match &*v.what.borrow() { Some(What::Party { year, name, .. }) => v.on_csdb(*year, name), _ => None };
             if let Some(id) = id { v.browse("event", id) }
         });
+        on!(on_add_link, |v, text| v.add_link(&text));
+        on!(on_find_party, |v| if let Some(What::Party { name, .. }) = v.what.borrow().as_ref() { v.open_page(&search_page(name)) });
         act!(on_open_party, |v, id| if let Ok(what) = serde_json::from_str(&id) { v.step_to(what) });
         act!(on_star_party, |v, id| if let Ok(What::Party { year, name, .. }) = serde_json::from_str(&id) { v.star_party(year, &name) });
         act!(on_show_more, |v| if v.window.get_page() == Page::Found { v.all_matches.set(true); v.search_again() } else { v.unfolded.set(!v.unfolded.get()); v.draw_year() });
@@ -428,6 +431,10 @@ impl View {
                 if let Some((id, d)) = id.and_then(|i| Some((i, remembered(&self.store, i)?))) { self.details.borrow_mut().insert(id, d); }
                 self.redraw(|r| r.key == key)
             }
+            News::Linked { year, name, result } => {
+                if !matches!(&*self.what.borrow(), Some(What::Party { year: y, name: n, .. }) if (*y, n) == (year, &name)) { return }
+                self.link_state(false, &result.err().unwrap_or_default())
+            }
             News::Party { year, name, compos } => {
                 let updated = match &*self.what.borrow() { Some(What::Party { year: y, name: n, version }) if (*y, n) == (year, &name) => version.is_some(), _ => return };
                 self.opening.set(false);
@@ -446,7 +453,10 @@ impl View {
                 let shown: Vec<&Release> = groups.iter().flat_map(|g| &g.1).map(|c| &c.releases[0]).collect();
                 self.remember(shown.iter().copied());
                 self.now_known_as(shown.iter().map(|r| (place_of(r), *r, None)).collect());
-                self.window.set_party_on_csdb(self.on_csdb(year, &name).is_some());
+                let there = self.on_csdb(year, &name).is_some();
+                self.window.set_party_on_csdb(there);
+                // With a number for any entry, the keeper finds the party itself.
+                self.window.set_can_link(!there && !groups.is_empty() && groups.iter().flat_map(|g| &g.1).all(|c| c.releases[0].id.is_none()));
                 self.in_party.set(groups, self.columns());
                 self.find_titles(unsure)
             }
@@ -540,7 +550,7 @@ impl View {
             Report::Found(q, f) => match &q {
                 Query::Text { .. } if *self.looking.borrow() == Some(q.clone()) => {
                     // What was only typed past needn't be looked up.
-                    for r in self.wanted.take() { self.asked.borrow_mut().remove(&r.key); }
+                    for r in self.wanted.take() { self.asked.borrow_mut().remove(&(r.key.clone(), r.id)); }
                     self.show_found(f);
                     // Stay in place if only the library changed.
                     if self.fresh.take() { w.set_found_stamp(w.get_found_stamp() + 1) }
@@ -655,12 +665,28 @@ impl View {
         self.show_shelf_again()
     }
 
+    fn link_state(&self, busy: bool, message: &str) {
+        if !busy && message.is_empty() { self.window.set_linking(false) }
+        self.window.set_link_busy(busy);
+        self.window.set_link_message(message.into())
+    }
+    /// The person says which competition on CSDb this is.
+    fn add_link(&self, text: &str) {
+        let Some(What::Party { year, name, version }) = self.what.borrow().clone() else { return };
+        let Some(link) = linked(text) else { return self.link_state(false, "Paste the address of the party's page on csdb.dk, or the number in it.") };
+        if contact(&self.store).is_none() { return self.link_state(false, "CSDb needs your e-mail address first. Add it in Settings.") }
+        self.link_state(true, "Asking CSDb…");
+        let _ = self.ask.send(Ask::Link { year, name, version, link });
+    }
+
     /// Looks for the titles of entries that are only named after their group. Ends any earlier search.
     fn find_titles(&self, entries: Vec<Release>) {
         self.job.set(self.job.get() + 1);
         *self.unsure.borrow_mut() = entries.clone();
         let Some(library) = self.library.borrow().clone() else { return };
-        let _ = self.titles.send(Job { number: self.job.get(), index: self.place.borrow().index(), library, entries });
+        let id = match &*self.what.borrow() { Some(What::Party { year, name, .. }) => self.on_csdb(*year, name), _ => None };
+        let event = id.and_then(|i| known_event(&self.store, i));
+        let _ = self.titles.send(Job { number: self.job.get(), index: self.place.borrow().index(), library, entries, event });
     }
     /// The library may have more to say now.
     fn find_titles_again(&self) {
@@ -680,6 +706,10 @@ impl View {
         // It may have been known by its folder, or by a number that CSDb's results suggested.
         let now: Vec<_> = found.iter().flat_map(|t| [&t.place, &t.was].map(|old| (old.clone(), &t.release, names.get(&t.release.key).cloned()))).collect();
         self.now_known_as(now);
+        // A favourite gets its number too, or it would never have a picture.
+        for r in found.iter().map(|t| &t.release).filter(|r| r.id.is_some()) {
+            if self.store.get::<Release>(shelf::RELEASES, &r.key).is_some_and(|s| s.id.is_none()) { let _ = self.store.put(shelf::RELEASES, &r.key, r); }
+        }
         self.remember(found.iter().map(|t| &t.release));
         let keys: HashSet<String> = found.iter().map(|t| t.release.key.clone()).collect();
         self.titled.borrow_mut().extend(found.into_iter().map(|t| (t.place, t.release)));
@@ -732,7 +762,10 @@ impl View {
     }
 
     fn browse(&self, kind: &str, id: u32) {
-        if open::that_detached(page(kind, id)).is_err() { self.say("Couldn't open your browser.") }
+        self.open_page(&page(kind, id))
+    }
+    fn open_page(&self, address: &str) {
+        if open::that_detached(address).is_err() { self.say("Couldn't open your browser.") }
     }
 
     // Finding things
@@ -773,8 +806,8 @@ impl View {
     /// Asks the worker about a release on screen, but not over and over.
     fn want(&self, r: &Release) {
         let mut asked = self.asked.borrow_mut();
-        if asked.get(&r.key).is_some_and(|t| t.elapsed() < ASK_AGAIN) { return }
-        asked.insert(r.key.clone(), Instant::now());
+        if asked.get(&(r.key.clone(), r.id)).is_some_and(|t| t.elapsed() < ASK_AGAIN) { return }
+        asked.insert((r.key.clone(), r.id), Instant::now());
         self.wanted.borrow_mut().push(r.clone())
     }
 
@@ -854,6 +887,8 @@ impl View {
         self.titled.borrow_mut().clear();
         self.find_titles(vec![]);
         w.set_other_years(ModelRc::default());
+        w.set_can_link(false);
+        self.link_state(false, "");
         w.set_selected(id_of(&what));
         w.set_disc_starred(shelf::starred(&self.store, &what));
         let boxes = shelf::boxes(&self.store, "");

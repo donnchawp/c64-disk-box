@@ -1,5 +1,5 @@
 use super::{entry, touch};
-use crate::{csdb::{Csdb, Fetch}, discs::Disc, library::Library, model::merge, store::Store, worker::*};
+use crate::{csdb::{Csdb, Fetch, Linked}, discs::Disc, library::Library, model::merge, store::Store, worker::*};
 use anyhow::{bail, Result};
 use std::{fs, io::Write, path::Path, time::{Duration, SystemTime}};
 
@@ -262,4 +262,41 @@ fn a_number_kept_by_name_alone_is_only_used_for_the_right_year() {
     let k = Keeper::new(k.store, k.library, Csdb::new(Counted::default(), Duration::ZERO), k.updates, k.pictures);
     competitions_of(k, Counted::default(), &[(1996, "Meeting")]);
     assert_eq!(w.keeper().store.get::<u32>("party", "1996|meeting"), Some(77));
+}
+
+/// CSDb with one party and one release from it.
+struct OneParty;
+impl Fetch for OneParty { fn get(&self, url: &str, _: &str) -> Result<Vec<u8>> {
+    if url.contains("type=release&id=9") { return Ok(b"<CSDbData><Release><ID>9</ID></Release></CSDbData>".to_vec()) }
+    if url.contains("type=release") { return Ok(b"<CSDbData><Release><ID>5</ID><ReleasedAt><Event><ID>77</ID></Event></ReleasedAt></Release></CSDbData>".to_vec()) }
+    Ok("<CSDbData><Event><ID>77</ID><Name>Fjälldata 2024</Name><StartYear>2024</StartYear></Event></CSDbData>".into())
+} }
+
+#[test]
+fn a_pasted_link_is_kept_only_if_it_is_for_that_competition() {
+    let w = World::new();
+    crate::csdb::set_contact(&w.keeper().store, "me@example.org").unwrap();
+    let link = |year, name: &str, link| {
+        let k = w.keeper();
+        let k = Keeper::new(k.store, k.library, Csdb::new(OneParty, Duration::ZERO), k.updates, k.pictures);
+        let (ask, asks) = std::sync::mpsc::channel();
+        let (tell, news) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || k.run(asks, move |n| { let _ = tell.send(n); }));
+        ask.send(Ask::Link { year, name: name.into(), version: None, link }).unwrap();
+        let said = std::iter::from_fn(|| news.recv_timeout(Duration::from_secs(5)).ok()).find_map(|n| match n { News::Linked { result, .. } => Some(result), _ => None });
+        drop(ask);
+        t.join().unwrap();
+        said.unwrap()
+    };
+    let kept = |key: &str| w.keeper().store.get::<u32>("party", key);
+    // Another party, and the same one in another year.
+    for (year, name) in [(2024, "Zoo 2024"), (2023, "Fjälldata 2024")] {
+        let e = link(year, name, Linked::Event(77)).unwrap_err();
+        assert!(e.contains("Fjälldata 2024"), "{e}");
+        assert_eq!(kept(&crate::party::competition(year, name)), None);
+    }
+    assert!(link(2024, "Fjälldata 2024", Linked::Release(9)).is_err());
+    // The folder's name may be garbled or punctuated differently, and an entry's page will do.
+    assert_eq!(link(2024, "FjÃ¤lldata - 2024", Linked::Release(5)), Ok(()));
+    assert_eq!(kept("2024|fjälldata - 2024"), Some(77));
 }

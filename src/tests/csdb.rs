@@ -163,3 +163,11 @@ fn a_page_sent_instead_of_a_picture_is_refused() {
     let ((_d, s), mut c) = (store(), csdb("<html>back soon", 0));
     assert!(c.screenshot(&s, "https://csdb.dk/gfx/releases/0/1.png").is_err());
 }
+
+#[test]
+fn a_pasted_address_or_number_leads_to_the_right_page() {
+    for t in ["https://csdb.dk/event/?id=3485", " http://www.csdb.dk/event/?id=3485&show=all ", "csdb.dk/event/index.php?id=3485", "3485"] { assert_eq!(linked(t), Some(Linked::Event(3485)), "{t}") }
+    // Any entry's page says which party it was at.
+    assert_eq!(linked("https://csdb.dk/release/?id=266920#comments"), Some(Linked::Release(266920)));
+    for t in ["", "X2026", "0", "https://csdb.dk/group/?id=3485", "https://csdb.dk/event/", "https://example.org/event/?id=3485", "https://example.org/csdb.dk/event/?id=3485"] { assert_eq!(linked(t), None, "{t}") }
+}

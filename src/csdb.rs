@@ -177,8 +177,31 @@ pub fn remembered(store: &Store, id: u32) -> Option<Details> {
     store.get::<Kept<(Details, Option<u32>)>>("release", &id.to_string()).map(|k| k.value.0)
 }
 
+/// A page on CSDb that says which competition it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Linked { Event(u32), Release(u32) }
+/// Understands an address on CSDb, or just an event's number.
+pub fn linked(text: &str) -> Option<Linked> {
+    static PAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:https?://)?(?:www\.)?csdb\.dk/(event|release)/[^?#]*\?(?:[^#]*&)?id=(\d+)").unwrap());
+    let text = text.trim();
+    let number = |t: &str| t.parse::<u32>().ok().filter(|n| *n > 0);
+    if let Some(n) = number(text) { return Some(Linked::Event(n)) }
+    let c = PAGE.captures(text)?;
+    let n = number(&c[2])?;
+    Some(if &c[1] == "event" { Linked::Event(n) } else { Linked::Release(n) })
+}
+
+/// The results already fetched for an event.
+pub fn known_event(store: &Store, id: u32) -> Option<Event> { store.get::<Kept<Event>>("event", &id.to_string()).map(|k| k.value) }
+
 /// The page a person would read.
 pub fn page(kind: &str, id: u32) -> String { format!("https://csdb.dk/{kind}/?id={id}") }
+
+/// CSDb's own search, for a person to look through.
+pub fn search_page(text: &str) -> String {
+    let safe: String = text.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("https://csdb.dk/search/?seinsel=all&search={safe}")
+}
 
 pub fn all_remembered(store: &Store) -> std::collections::HashMap<u32, Details> {
     store.all::<Kept<(Details, Option<u32>)>>("release").into_iter().filter_map(|(id, k)| Some((id.parse().ok()?, k.value.0))).collect()

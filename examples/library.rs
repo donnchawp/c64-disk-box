@@ -47,7 +47,7 @@ fn main() -> Result<()> {
         let t = Instant::now();
         let e: Vec<_> = entrants(year, name, None, &[], None, &lib).into_iter().flat_map(|c| c.1).collect();
         let listed = t.elapsed();
-        let count = |e: &[c64_disk_box::party::Entrant]| e.iter().filter(|e| title_of(&i, &lib, &e.release, &|| false).is_some()).count();
+        let count = |e: &[c64_disk_box::party::Entrant]| e.iter().filter(|e| title_of(&i, &lib, &e.release, None, &|| false).is_some()).count();
         let (t, n) = (Instant::now(), count(&e));
         let (first, t) = (t.elapsed(), Instant::now());
         count(&e);

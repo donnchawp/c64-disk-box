@@ -68,6 +68,13 @@ export component App inherits Window {
     in property <bool> can-star;
     in property <bool> party-on-csdb;
     callback visit-party();
+    /// CSDb's page for this competition isn't known, and the person could say.
+    in property <bool> can-link;
+    in-out property <bool> linking;
+    in property <bool> link-busy;
+    in property <string> link-message;
+    callback add-link(string);
+    callback find-party();
     in property <bool> kept;
     in property <[Tile]> picks;
     in property <image> note;
@@ -259,6 +266,19 @@ export component App inherits Window {
                         padding: 32px; padding-bottom: 10px; spacing: 4px; vertical-stretch: 0;
                         HorizontalLayout { spacing: 10px; alignment: start; if can-go-back: VerticalLayout { alignment: center; Btn { strong: false; text: "Back"; clicked => { root.back(); } } } Heading { text: heading; } if can-star: VerticalLayout { alignment: center; Mark { shape: "★"; on: disc-starred; lit: #c08a00; label: "Favourite this disk"; tip: disc-starred ? "Remove disk from favourites" : "Add disk to favourites"; clicked => { root.star-disc(); } } } if party-on-csdb: VerticalLayout { alignment: center; Link { label: "Open " + heading + " on CSDb"; clicked => { root.visit-party(); } } } }
                         Plain { text: summary; }
+                        if can-link && !linking: HorizontalLayout { alignment: start; Btn { strong: false; text: "Add CSDb link"; clicked => { root.linking = true; } } }
+                        if can-link && linking: VerticalLayout {
+                            spacing: 6px;
+                            Plain { text: "This competition has no pictures because Assembly64 didn't give its CSDb number. Find its page, then paste the address or type the number."; }
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                Btn { strong: false; text: "Find on CSDb ↗"; clicked => { root.find-party(); } }
+                                link := LineEdit { width: 300px; enabled: !link-busy; placeholder-text: "https://csdb.dk/event/?id="; accepted(t) => { root.add-link(t); } }
+                                Btn { text: "Add"; enabled: !link-busy; clicked => { root.add-link(link.text); } }
+                                Btn { strong: false; text: "Cancel"; clicked => { root.linking = false; } }
+                            }
+                            if link-message != "": Plain { text: link-message; }
+                        }
                         if other-years.length > 0: Rectangle {
                             // As many as fit on each line.
                             property <int> across: max(1, floor((main.width - 124px) / 48px));

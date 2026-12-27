@@ -133,6 +133,10 @@ fn main() -> Result<()> {
         wait(5000).await;
         println!("X2026: {}; {} of {} tiles have a title", w.get_summary(), tiles().iter().filter(|t| t.name != t.group).count(), tiles().len());
         shot(&tour, &out, "A-x2026");
+        w.set_linking(true);
+        w.invoke_add_link("nonsense".into());
+        wait(300).await;
+        shot(&tour, &out, "A-link");
         w.invoke_back();
         w.invoke_set_year(1996);
         wait(1000).await;

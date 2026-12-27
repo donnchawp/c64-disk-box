@@ -1,5 +1,5 @@
 //! Party folders only say who made an entry. The same files are elsewhere in the library, under their title.
-use crate::{index::{plain, Index}, library::{everything, Library}, model::{Kind, Release}};
+use crate::{csdb::{Event, EventEntry}, index::{plain, Index}, library::{everything, Library}, model::{Kind, Release}};
 use anyhow::Result;
 use std::{collections::{BTreeMap, HashSet}, fs, path::{Path, PathBuf}, sync::mpsc::{Receiver, TryRecvError}, time::{Duration, Instant}};
 
@@ -17,7 +17,7 @@ pub fn sources(collection: &str) -> &'static [&'static str] {
 }
 
 /// Entries to find titles for. A new job ends the one before.
-pub struct Job { pub number: u64, pub index: PathBuf, pub library: Library, pub entries: Vec<Release> }
+pub struct Job { pub number: u64, pub index: PathBuf, pub library: Library, pub entries: Vec<Release>, /** CSDb's results, if known. */ pub event: Option<Event> }
 /// What an entry turned out to be.
 pub struct Titled { /** Its folder, which never changes. */ pub place: String, /** The key it had. */ pub was: String, pub release: Release }
 /// The folder of an entry, whether or not its title is known.
@@ -35,7 +35,7 @@ pub fn run(jobs: Receiver<Job>, tell: impl Fn(u64, Vec<Titled>)) {
             let (mut found, mut shown) = (vec![], Instant::now());
             for r in &job.entries {
                 if stop() { break }
-                if let Some(t) = title_of(&index, &job.library, r, &stop) { found.push(Titled { place: place_of(r), was: r.key.clone(), release: t }) }
+                if let Some(t) = title_of(&index, &job.library, r, job.event.as_ref(), &stop) { found.push(Titled { place: place_of(r), was: r.key.clone(), release: t }) }
                 if !found.is_empty() && shown.elapsed() > SHOW { tell(job.number, std::mem::take(&mut found)); shown = Instant::now() }
             }
             if !found.is_empty() { tell(job.number, found) }
@@ -45,7 +45,8 @@ pub fn run(jobs: Receiver<Job>, tell: impl Fn(u64, Vec<Titled>)) {
 }
 
 /// The release an entry turns out to be, as a search would find it.
-pub fn title_of(index: &Index, lib: &Library, entry: &Release, stop: &dyn Fn() -> bool) -> Option<Release> {
+pub fn title_of(index: &Index, lib: &Library, entry: &Release, event: Option<&Event>, stop: &dyn Fn() -> bool) -> Option<Release> {
+
     let e = entry.entries.first()?;
     let at = match index.title(&e.collection, &e.path) {
         Some(known) => known,
@@ -60,12 +61,22 @@ pub fn title_of(index: &Index, lib: &Library, entry: &Release, stop: &dyn Fn() -
         }
     };
     let (collection, path) = at?;
-    let mut r = named_by_csdb(index.release_at(&collection, &path)?, entry);
+    let mut r = index.release_at(&collection, &path)?;
+    // The files have shown its title, which says more about which result it is than a place does.
+    if r.id.is_none() { if let Some(x) = event.and_then(|e| titled(e, &r.name)) { (r.id, r.name) = (Some(x.id), x.name.clone()) } }
+    let mut r = named_by_csdb(r, entry);
     if r.group.is_empty() { r.group = entry.group.clone() }
     if r.year == 0 { r.year = entry.year }
     r.entries.push(e.clone());
     for x in &mut r.entries { x.id = r.id }
     Some(r)
+}
+
+/// The only result with this title.
+fn titled<'a>(event: &'a Event, title: &str) -> Option<&'a EventEntry> {
+    let title = plain(title);
+    let mut all = event.entries.iter().filter(|e| !title.is_empty() && plain(&e.name) == title);
+    all.next().filter(|_| all.next().is_none())
 }
 
 /// CSDb's own title for an entry is better than a folder's, unless it was a guess and the files say it is something else.

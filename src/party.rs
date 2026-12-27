@@ -131,4 +131,9 @@ fn folders(year: i32, party: &str, lib: &Library) -> Vec<Folder> {
 }
 
 /// Plain letters and digits, so "Micro Beat" matches "vn-micro_beat.prg".
+/// Whether CSDb's name for a party is this folder's, which may be garbled or have lost some punctuation.
+pub fn same_name(a: &str, b: &str) -> bool {
+    let (x, y) = (letters(&repair(a)), letters(&repair(b)));
+    competition(0, a) == competition(0, b) || (!x.is_empty() && x == y)
+}
 fn letters(s: &str) -> String { s.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect() }

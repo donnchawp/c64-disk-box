@@ -28,7 +28,7 @@ impl World {
         let i = Index::open(&self.file()).unwrap();
         let year = i.look(&Query::Year(0)).unwrap().competitions.remove(0);
         let e = crate::party::entrants(year.year, &year.name, None, &[], None, &self.lib).remove(0).1.remove(0);
-        title_of(&i, &self.lib, &e.release, &|| false)
+        title_of(&i, &self.lib, &e.release, None, &|| false)
     }
 }
 
@@ -87,7 +87,7 @@ fn contents_beat_a_guess_from_the_place() {
     // CSDb's results only gave the place, whether or not the library has what they say.
     for guess in [111, 112] {
         (e.id, e.key, e.name) = (Some(guess), guess.to_string(), "Go".into());
-        let r = title_of(&i, &w.lib, &e, &|| false).unwrap();
+        let r = title_of(&i, &w.lib, &e, None, &|| false).unwrap();
         assert_eq!((r.id, r.name.as_str()), (Some(222), "Logo"));
     }
 }
@@ -115,11 +115,28 @@ fn a_new_search_for_titles_ends_the_one_before() {
     let w = World::new(&[("Tunes/2026/Zoo 2026/C64 Music/01. Light/a.sid", "tune"), ("Music/D/Dance/a.sid", "tune")]);
     let entries: Vec<Release> = crate::party::entrants(2026, "Zoo 2026", None, &[], None, &w.lib).into_iter().flat_map(|c| c.1).map(|e| e.release).collect();
     let (send, jobs) = std::sync::mpsc::channel();
-    for number in [1, 2] { send.send(Job { number, index: w.file(), library: w.lib.clone(), entries: entries.clone() }).unwrap() }
+    for number in [1, 2] { send.send(Job { number, index: w.file(), library: w.lib.clone(), entries: entries.clone(), event: None }).unwrap() }
     let (tell, told) = std::sync::mpsc::channel();
     let t = std::thread::spawn(move || run(jobs, move |n, _| { let _ = tell.send(n); }));
     assert_eq!(told.recv_timeout(std::time::Duration::from_secs(5)), Ok(2));
     drop(send);
     t.join().unwrap();
     assert_eq!(told.try_iter().count(), 0);
+}
+
+#[test]
+fn csdbs_results_are_matched_by_title_before_place() {
+    let w = World::new(&[("Tunes/2026/Zoo 2026/C64 Music/01. Light/a.sid", "tune"), ("Music/D/Dance/a.sid", "tune")]);
+    let i = Index::open(&w.file()).unwrap();
+    let mut e = crate::party::entrants(2026, "Zoo 2026", None, &[], None, &w.lib).remove(0).1.remove(0).release;
+    let result = |id, name: &str, place| crate::csdb::EventEntry { id, name: name.into(), compo: "C64 Music".into(), place, image_url: None };
+    let event = |entries| crate::csdb::Event { id: 7, name: "Zoo 2026".into(), date: None, entries };
+    let title = |e: &Release, all| title_of(&i, &w.lib, e, Some(&event(all)), &|| false).map(|r| (r.name, r.id)).unwrap();
+    // Two shared first place, so only the title can tell.
+    assert_eq!(title(&e, vec![result(70, "Other", 1), result(71, "DANCE!", 1)]), ("DANCE!".into(), Some(71)));
+    // It is no help if two have that title.
+    assert_eq!(title(&e, vec![result(70, "Dance", 1), result(71, "Dance", 1)]), ("Dance".into(), None));
+    // The place suggested something else.
+    (e.id, e.key, e.name) = (Some(70), "70".into(), "Other".into());
+    assert_eq!(title(&e, vec![result(70, "Other", 1), result(71, "Dance", 2)]), ("Dance".into(), Some(71)));
 }
