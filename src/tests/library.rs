@@ -115,5 +115,5 @@ fn memory_images_are_not_programs_and_the_likeliest_comes_first() {
     let files = l.files(&r);
     assert_eq!(names(&l, &r), ["let_it_go.prg"]);
     let images: Vec<String> = l.memory(&r, files.first().map(|f| f.as_path())).iter().map(|f| f.strip_prefix(d.path().join("Demos/CSDB/Year/2026/G/Let it Go")).unwrap().display().to_string()).collect();
-    assert_eq!(images, ["let_it_go.REU", "a_sid.reu", "Extra/let_it_go.reu"]);
+    assert_eq!(images, ["let_it_go.REU", "a_sid.reu", &*["Extra", "let_it_go.reu"].join(std::path::MAIN_SEPARATOR_STR)]);
 }

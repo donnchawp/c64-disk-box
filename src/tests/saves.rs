@@ -17,7 +17,7 @@ impl Shelf {
 }
 fn read(p: &Path) -> String { fs::read_to_string(p).unwrap() }
 fn files(dir: &Path) -> Vec<String> {
-    fn walk(d: &Path, root: &Path, out: &mut Vec<String>) { for e in fs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() { walk(&p, root, out) } else { out.push(p.strip_prefix(root).unwrap().display().to_string()) } } }
+    fn walk(d: &Path, root: &Path, out: &mut Vec<String>) { for e in fs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() { walk(&p, root, out) } else { out.push(p.strip_prefix(root).unwrap().display().to_string().replace('\\', "/")) } } }
     let mut out = vec![];
     walk(dir, dir, &mut out);
     out.sort();

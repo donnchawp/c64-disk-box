@@ -38,7 +38,7 @@ impl Stage {
 }
 /// Slint allows one window thread per program, so tests take turns on it.
 fn on_stage(scene: impl FnOnce(&Stage) + Send + 'static) {
-    type Turn = (Scene, mpsc::Sender<bool>);
+    type Turn = (Scene, mpsc::Sender<Result<(), String>>);
     static STAGE: LazyLock<Mutex<mpsc::Sender<Turn>>> = LazyLock::new(|| {
         let (send, get) = mpsc::channel::<Turn>();
         std::thread::spawn(move || {
@@ -46,7 +46,7 @@ fn on_stage(scene: impl FnOnce(&Stage) + Send + 'static) {
             slint::platform::set_platform(Box::new(NoScreen(w.clone(), Instant::now()))).unwrap();
             w.set_size(PhysicalSize::new(1200, 860));
             for (scene, done) in get {
-                let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene(&Stage(w.clone())))).is_ok();
+                let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene(&Stage(w.clone())))).map_err(|e| e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default());
                 JOBS.lock().unwrap().clear();
                 let _ = done.send(ok);
             }
@@ -55,7 +55,7 @@ fn on_stage(scene: impl FnOnce(&Stage) + Send + 'static) {
     });
     let (done, result) = mpsc::channel();
     STAGE.lock().unwrap().send((Box::new(scene), done)).unwrap();
-    assert!(result.recv().unwrap(), "see the message above");
+    if let Err(why) = result.recv().unwrap() { panic!("{why}") }
 }
 
 /// Answers like CSDb, and remembers what it was asked.
@@ -77,6 +77,18 @@ impl Fetch for Csdb {
 }
 fn year() -> String { crate::capture::day(SystemTime::now())[..4].into() }
 
+/// Something to run instead of VICE. Built once, and left with cargo's own files.
+static STAND_IN: LazyLock<PathBuf> = LazyLock::new(|| {
+    let here = std::env::current_exe().unwrap();
+    let program = here.with_file_name(format!("stand_in-{}{}", std::process::id(), std::env::consts::EXE_SUFFIX));
+    let built = std::process::Command::new(std::env::var("RUSTC").unwrap_or("rustc".into())).args(["--edition", "2021", "-o"]).arg(&program).arg(concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/stand_in.rs")).status().unwrap();
+    assert!(built.success());
+    // One is enough, however often the tests are run.
+    let kept = here.with_file_name(format!("stand_in{}", std::env::consts::EXE_SUFFIX));
+    fs::rename(program, &kept).unwrap();
+    kept
+});
+
 /// Assembly64 with thirty games, each with three disk images.
 struct World(tempfile::TempDir);
 impl World {
@@ -93,18 +105,15 @@ impl World {
         z.write_all(format!("[{}]", rows.join(",")).as_bytes()).unwrap();
         z.finish().unwrap();
         fs::File::options().write(true).open(&zip).unwrap().set_modified(SystemTime::now() - Duration::from_secs(600)).unwrap();
-        #[cfg(unix)]
-        for x in ["x64sc", "vsid"] {
-            use std::os::unix::fs::PermissionsExt;
-            fs::write(w.at("vice").join(x), "#!/bin/sh\nexec sleep 30\n").unwrap();
-            fs::set_permissions(w.at("vice").join(x), fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        for x in ["x64sc", "vsid"] { fs::copy(&*STAND_IN, w.at("vice").join(format!("{x}{}", std::env::consts::EXE_SUFFIX))).unwrap(); }
         let s = w.store();
         s.put("settings", "library", &w.at("lib")).unwrap();
         s.put("settings", "vice", &w.at("vice")).unwrap();
         w
     }
     fn at(&self, p: &str) -> PathBuf { self.0.path().join(p) }
+    /// See stand_in.rs.
+    fn vice_does(&self, what: &str) { fs::write(self.at("vice/x64sc.does"), what).unwrap() }
     fn place(&self) -> Place { crate::place::find(&self.at("home")).unwrap() }
     fn store(&self) -> Store { Store::open(&self.place().db()).unwrap() }
     fn open(&self, c: Csdb) -> Rc<View> {
@@ -225,13 +234,12 @@ fn making_another_disc_without_the_drive_says_so_and_keeps_the_disc() {
     })
 }
 
-#[cfg(unix)]
 #[test]
 fn a_save_is_kept_when_vice_closes_and_used_next_time() {
     on_stage(|s| {
         let w = World::new();
         // A game that adds a line to its disk each time it runs.
-        fs::write(w.at("vice/x64sc"), "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -autostart ] && echo saved >> \"$2\"; shift; done\n[ -e \"$0.quit\" ] || exec sleep 30\n").unwrap();
+        w.vice_does("saves");
         let v = w.open(Csdb::default());
         s.until("first disk", || !shown(&v).is_empty());
         let key = shown(&v)[0].clone();
@@ -242,7 +250,7 @@ fn a_save_is_kept_when_vice_closes_and_used_next_time() {
         v.window.invoke_close_vice();
         assert_eq!(saved(), ["xsaved\n"]);
         // This time VICE is closed from its own window.
-        fs::write(w.at("vice/x64sc.quit"), "").unwrap();
+        w.vice_does("saves, brief");
         v.window.global::<Do>().invoke_run(key.as_str().into());
         s.until("second save", || saved() == ["xsaved\nsaved\n"]);
     })
@@ -498,12 +506,11 @@ fn going_back_from_a_competition_returns_to_where_it_was_opened() {
     })
 }
 
-#[cfg(unix)]
 #[test]
 fn an_entry_keeps_its_star_and_save_when_its_title_turns_up() {
     on_stage(|s| {
         let w = with_competitions();
-        fs::write(w.at("vice/x64sc"), "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -autostart ] && echo saved >> \"$2\"; shift; done\nexec sleep 30\n").unwrap();
+        w.vice_does("saves");
         // Starred and running before the title is known.
         let v = at_competitions(s, &w);
         let entry = "CSDB-music-year-party-group|2026/Zoo 2026/C64 Music/03. Group3";
@@ -551,8 +558,6 @@ fn every_tile_says_what_type_it_is_if_that_is_known() {
     })
 }
 
-#[cfg(unix)]
-const SAVES: &str = "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -autostart ] && echo saved >> \"$2\"; shift; done\nexec sleep 30\n";
 const ENTRY: &str = "CSDB-music-year-party-group|2026/Zoo 2026/C64 Music/03. Group3";
 /// A tile's key, and whether it has a star.
 fn tile(v: &View, name: &str) -> (slint::SharedString, bool) { v.window.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).find(|t| t.name == name).map(|t| (t.key, t.starred)).unwrap() }
@@ -572,12 +577,11 @@ fn before_its_title(s: &Stage, w: &World, v: &View, act: impl FnOnce()) {
     s.until("its title", || tiles(v).len() == 6 && tiles(v)[2] == "Dream");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_title_turning_up_never_costs_an_earlier_save() {
     on_stage(|s| {
         let w = with_competitions();
-        fs::write(w.at("vice/x64sc"), SAVES).unwrap();
+        w.vice_does("saves");
         let v = at_competitions(s, &w);
         typed(&v, "dream");
         s.until("dream", || found(&v).contains(&"Dream".into()));
@@ -604,12 +608,11 @@ fn the_file_chosen_runs_even_if_a_title_has_turned_up() {
     })
 }
 
-#[cfg(unix)]
 #[test]
 fn a_save_is_used_again_if_the_other_copy_spells_the_file_differently() {
     on_stage(|s| {
         let w = with_competitions();
-        fs::write(w.at("vice/x64sc"), SAVES).unwrap();
+        w.vice_does("saves");
         fs::remove_file(w.at("lib/Music/D/Dream/tune3.d64")).unwrap();
         super::touch(&w.at("lib"), "Music/D/Dream/Side/TUNE3.D64");
         fs::write(w.at("lib/Music/D/Dream/Side/TUNE3.D64"), "2026/Zoo 2026 3").unwrap();
@@ -622,12 +625,11 @@ fn a_save_is_used_again_if_the_other_copy_spells_the_file_differently() {
     })
 }
 
-#[cfg(unix)]
 #[test]
 fn an_entry_keeps_its_star_and_save_when_csdb_names_it() {
     on_stage(|s| {
         let w = with_competitions();
-        fs::write(w.at("vice/x64sc"), SAVES).unwrap();
+        w.vice_does("saves");
         let v = at_competitions(s, &w);
         click(&v, "Zoo 2026");
         s.until("its entries", || tiles(&v).len() == 6);
@@ -720,12 +722,10 @@ fn the_setup_chosen_for_tapes_in_settings_runs_them() {
     })
 }
 
-#[cfg(unix)]
 #[test]
 fn another_memory_image_can_be_chosen_for_the_same_program() {
     on_stage(|s| {
         let w = with_competitions();
-        fs::write(w.at("vice/x64sc"), "#!/bin/sh\necho \"$@\" >> \"$0.log\"\nexec sleep 30\n").unwrap();
         let d = w.at("lib/Party/2026/Zoo 2026/C64 Music/01. Group1");
         fs::remove_file(d.join("tune1.d64")).unwrap();
         for f in ["a.prg", "b.prg"] { fs::write(d.join(f), f).unwrap() }
@@ -950,20 +950,11 @@ fn failing_to_make_a_disk_leaves_the_running_game_its_buttons() {
     })
 }
 
-/// VICE that answers its monitor, and writes down how it was started and what it was asked.
-const LISTENS: &str = r#"#!/usr/bin/perl
-use IO::Socket::INET; use IO::Handle;
-open(my $log, ">>", "$0.log"); $log->autoflush(1);
-print $log "started @ARGV\n";
-my ($port) = "@ARGV" =~ /127\.0\.0\.1:(\d+)/;
-my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $port, Listen => 5, ReuseAddr => 1) or die;
-while (my $c = $s->accept) { $c->autoflush(1); while (<$c>) { print $log $_; print $c "(C:\$e5cf) "; last if /^x$/ } close $c }
-"#;
 /// Six intros by six groups.
 fn at_the_show(s: &Stage, w: &World, seconds: u64) -> Rc<View> {
     fs::write(w.at("home/.assembly64/persistent/artifacts.json"), r#"[{"name":"CSDB-games","absoluteInstallationPath":"Games"},{"name":"CSDB-intros","absoluteInstallationPath":"Intros"}]"#).unwrap();
     for n in 0..6 { fs::create_dir_all(w.at(&format!("lib/Intros/G/Group {n}"))).unwrap(); fs::write(w.at(&format!("lib/Intros/G/Group {n}/i{n}.prg")), format!("intro {n}")).unwrap() }
-    fs::write(w.at("vice/x64sc"), LISTENS).unwrap();
+    w.vice_does("listens");
     w.store().put("settings", "show seconds", &seconds).unwrap();
     let v = w.open(Csdb::default());
     s.until("the box", || v.window.get_boxes().iter().any(|b| b.opens == 3));
@@ -1057,7 +1048,7 @@ fn closing_vices_window_ends_the_show() {
         let w = World::new();
         fs::create_dir_all(w.at("vice")).unwrap();
         let v = at_the_show(s, &w, 60);
-        fs::write(w.at("vice/x64sc"), "#!/bin/sh\nsleep 1\n").unwrap();
+        w.vice_does("brief");
         v.window.invoke_play_show();
         s.until("an intro", || v.window.get_showing() && watched(&v).len() == 1);
         s.until("the end", || !v.window.get_showing());
@@ -1084,7 +1075,7 @@ fn next_waits_for_a_vice_that_is_still_starting() {
     on_stage(|s| {
         let w = World::new();
         let v = at_the_show(s, &w, 60);
-        fs::write(w.at("vice/x64sc"), LISTENS.replace("use IO::Socket::INET; use IO::Handle;", "use IO::Socket::INET; use IO::Handle; sleep 3;")).unwrap();
+        w.vice_does("listens, late");
         v.window.invoke_play_show();
         s.until("an intro", || watched(&v).len() == 1);
         v.window.invoke_next_intro();
