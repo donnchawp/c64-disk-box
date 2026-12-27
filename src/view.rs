@@ -27,7 +27,7 @@ const TYPING: Duration = Duration::from_millis(700);
 #[derive(Clone, Default)]
 struct Card { releases: Vec<Release>, reason: String, place: u32, new: bool }
 
-struct Running { release: Release, vice: Option<Vice>, files: Vec<PathBuf>, disks: Vec<PathBuf>, index: usize, started: Instant }
+struct Running { release: Release, vice: Option<Vice>, files: Vec<PathBuf>, disks: Vec<PathBuf>, index: usize, memory: Vec<PathBuf>, started: Instant }
 
 pub struct View {
     pub window: Window,
@@ -307,6 +307,7 @@ impl View {
         on!(on_search_box, |v, t| { v.filter.borrow_mut().text = t.into(); v.fill_box() });
         on!(on_cols_changed, |v, n| for r in [&v.in_box, &v.in_party, &v.versions] { r.lay_out(n as usize) });
         on!(on_play_file, |v, i| v.play_file(i as usize));
+        on!(on_play_memory, |v, i| v.play_memory(i as usize));
         on!(on_play_setup, |v, name| {
             let Some((key, file)) = v.running.borrow().as_ref().map(|r| (r.release.key.clone(), r.files[r.index].clone())) else { return };
             let _ = vice::choose_for_release(&v.store, &key, &name);
@@ -756,12 +757,14 @@ impl View {
             (Some(_), _) => "Loading…",
             (None, _) => "",
         };
+        // Data for a memory expansion is no use without the program that reads it.
+        let lacks = if self.store.get::<bool>("only data", &r.key) == Some(true) { "Program missing" } else { "No files in Assembly64" };
         let year = if r.year > 0 { r.year.to_string() } else { String::new() };
         Tile {
             key: if many { format!("{VERSIONS}{}", r.key) } else { r.key.clone() }.into(),
             name: r.name.as_str().into(), kind: r.kind.one().into(), group: r.group.as_str().into(),
             date: d.date.map(|d| shelf::pretty(&d)).unwrap_or(year).into(), reason: c.reason.as_str().into(),
-            place: c.place as i32, is_new: c.new, ai: d.ai, empty: c.releases.iter().all(empty), versions: c.releases.len() as i32, note: note.into(), on_csdb: r.id.is_some(),
+            place: c.place as i32, is_new: c.new, ai: d.ai, empty: c.releases.iter().all(empty), lacks: lacks.into(), versions: c.releases.len() as i32, note: note.into(), on_csdb: r.id.is_some(),
             starred: self.starred.borrow().contains(&r.key), liked: self.liked.borrow().contains(&r.group),
             has_image: image.is_some(), image: image.unwrap_or_default(),
         }
@@ -1043,7 +1046,8 @@ impl View {
         saved.map(|s| s.iter().filter_map(|n| files.iter().find(|f| f.ends_with(n)).cloned()).collect::<Vec<_>>()).filter(|s| !s.is_empty()).unwrap_or_else(|| sides(files, &r.name))
     }
 
-    fn run(&self, key: &str, file: Option<PathBuf>) {
+    fn run(&self, key: &str, file: Option<PathBuf>) { self.run_with(key, file, None) }
+    fn run_with(&self, key: &str, file: Option<PathBuf>, image: Option<PathBuf>) {
         let Some(r) = self.known.borrow().get(key).cloned() else { return };
         self.stop();
         if !self.connected() { return self.say("Connect the drive with your Assembly64 library to run this.") }
@@ -1055,9 +1059,12 @@ impl View {
         files.extend(all.iter().filter(|f| !disks.contains(f)).cloned());
         // Since it was chosen, the release may have turned out to be in another folder too.
         let named = |p: &Path| p.file_name().map(|n| n.to_ascii_lowercase());
-        let index = file.and_then(|f| files.iter().position(|x| *x == f).or_else(|| files.iter().position(|x| named(x) == named(&f)))).unwrap_or(0);
+        let among = |all: &[PathBuf], f: Option<PathBuf>| f.and_then(|f| all.iter().position(|x| *x == f).or_else(|| all.iter().position(|x| named(x) == named(&f)))).unwrap_or(0);
+        let index = among(&files, file);
         let Some(first) = files.get(index).cloned() else { return self.say(&format!("Assembly64 has no files for {}.", r.name)) };
         let setup = vice::setup_for(&self.store, &r.key, r.kind, &first);
+        let memory = if vice::takes_memory(&first) { self.library.borrow().as_ref().map(|l| l.memory(&r, Some(&first))).unwrap_or_default() } else { vec![] };
+        let image = memory.get(among(&memory, image)).cloned();
         let dir = self.library.borrow().as_ref().and_then(|l| l.find(&r)).unwrap_or_default();
         // Every side, so any can be swapped in. A file that isn't a side runs alone.
         let mut wanted = disks.clone();
@@ -1067,7 +1074,7 @@ impl View {
         let first = copies.get(index.min(count)).cloned().unwrap_or_default();
         copies.truncate(count);
         let disks = copies;
-        let vice = match Vice::start(&bin, &setup, &first, &disks, &self.place.borrow().vice()) { Ok(v) => v, Err(e) => return self.say(&e.to_string()) };
+        let vice = match Vice::start(&bin, &setup, &first, &disks, image.as_deref(), &self.place.borrow().vice()) { Ok(v) => v, Err(e) => return self.say(&e.to_string()) };
         self.port.store(vice.port, Ordering::SeqCst);
 
         let w = &self.window;
@@ -1078,10 +1085,12 @@ impl View {
         w.set_can_fix(files.iter().filter(|f| is_disk(f)).count() > 1);
         w.set_file_index(index as i32);
         w.set_file_name(file_name(&files[index]).into());
+        w.set_memory(names(memory.iter().map(|f| file_name(f))));
+        w.set_memory_name(image.as_deref().map(file_name).unwrap_or_default().into());
         w.set_setup(if tune { "" } else { setup.name.as_str() }.into());
         w.set_playing(true);
-        if !tune && crate::sides::extension(&first) != "crt" && vice::has_cartridge(&setup) { self.type_run_when_loaded(vice.port) }
-        *self.running.borrow_mut() = Some(Running { release: r, vice: Some(vice), files, disks, index, started: Instant::now() });
+        if !tune && crate::sides::extension(&first) != "crt" && vice::has_cartridge(&setup) && image.is_none() { self.type_run_when_loaded(vice.port) }
+        *self.running.borrow_mut() = Some(Running { release: r, vice: Some(vice), files, disks, index, memory, started: Instant::now() });
     }
 
     /// With a cartridge in, VICE loads the program but doesn't start it.
@@ -1107,6 +1116,11 @@ impl View {
         });
     }
 
+    /// Starts the same program again with another memory image. A disk demo starts from its first side.
+    fn play_memory(&self, i: usize) {
+        let Some((key, file, image)) = self.running.borrow().as_ref().and_then(|r| Some((r.release.key.clone(), r.files.get(r.index).filter(|_| r.index >= r.disks.len()).cloned(), r.memory.get(i)?.clone()))) else { return };
+        self.run_with(&key, file, Some(image))
+    }
     fn play_file(&self, i: usize) {
         let Some((key, file, swap)) = self.running.borrow().as_ref().and_then(|r| Some((r.release.key.clone(), r.files.get(i)?.clone(), r.disks.get(i).cloned().filter(|_| r.index < r.disks.len())))) else { return };
         let Some(copy) = swap else { return self.run(&key, Some(file)) };

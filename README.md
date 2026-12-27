@@ -15,6 +15,7 @@ You need [Rust](https://rustup.rs). `make help` lists the other commands.
 - **Find anything** at the top left searches your disks, competitions and your whole Assembly64 library, by name or group. Click a group to see everything by it. It works offline.
 - **All competitions** has every competition in your library, a year at a time. Open one to see its entries by category and place, and its other years.
 - **Run** starts VICE. The arrow beside it picks another setup, and that release remembers it.
+- A demo that comes with a `.reu` file, the contents of a memory expansion, gets one for that run. If there are several, pick one in the bar.
 - **Disk 1, Disk 2…** along the bottom swap disks while a demo runs. If they are in the wrong order, use **Fix disks**.
 - **↗** opens a release or competition on CSDb in your browser.
 - **Settings** has your VICE setups, and which one runs what. Tapes have their own choice, because some fast disk ROMs can't load them. You can add a setup with your own config file, a cartridge, or both. Your saved VICE settings are never changed.

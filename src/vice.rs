@@ -48,7 +48,7 @@ pub fn setup_for(s: &Store, key: &str, kind: Kind, file: &Path) -> Setup {
 /// Stock settings: anything not named here is VICE's default.
 pub const STANDARD: &str = "[Version]\nConfigVersion=3.9\n\n[C64SC]\nSaveResourcesOnExit=0\nConfirmOnExit=0\n";
 
-pub struct Start<'a> { pub setup: &'a Setup, pub file: &'a Path, pub port: u16, pub standard: &'a Path, pub flip_list: Option<&'a Path> }
+pub struct Start<'a> { pub setup: &'a Setup, pub file: &'a Path, pub port: u16, pub standard: &'a Path, pub flip_list: Option<&'a Path>, /** What a memory expansion holds, and its size in KB. */ pub memory: Option<(&'a Path, u32)> }
 
 pub fn program(file: &Path) -> &'static str { if extension(file) == "sid" { "vsid" } else { "x64sc" } }
 
@@ -62,12 +62,29 @@ pub fn arguments(s: &Start) -> Vec<OsString> {
     if tune { a.push(s.file.into()); return a }
     let mut add = |flag: &str, value: &Path| { a.push(flag.into()); a.push(value.into()) };
     let cartridge_game = extension(s.file) == "crt";
-    if let Some(c) = s.setup.cartridge.as_deref().filter(|_| !cartridge_game) { add("-cartcrt", c) }
+    if let Some(c) = s.setup.cartridge.as_deref().filter(|_| !cartridge_game && s.memory.is_none()) { add("-cartcrt", c) }
     if let Some(f) = s.flip_list { add("-flipname", f) }
     add(if cartridge_game { "-cartcrt" } else { "-autostart" }, s.file);
+    // The size comes first, or VICE tries the image at the wrong one. The library's own file must never be written to.
+    if let Some((image, size)) = s.memory.filter(|_| takes_memory(s.file)) { a.extend(["-reusize".into(), size.to_string().into(), "+reuimagerw".into(), "-reuimage".into(), image.into(), "-reu".into()]) }
     a.extend(["-remotemonitor".into(), "-remotemonitoraddress".into(), format!("ip4://127.0.0.1:{}", s.port).into()]);
     a
 }
+
+/// An image of a memory expansion and the size to give VICE, in KB. VICE refuses one that doesn't fill the expansion, so that gets a longer copy.
+pub fn fit_memory(image: &Path, dir: &Path) -> Result<(PathBuf, u32)> {
+    let length = image.metadata().with_context(|| format!("can't read {}", image.display()))?.len();
+    let Some(size) = [128u32, 256, 512, 1024, 2048, 4096, 8192, 16384].into_iter().find(|k| *k as u64 * 1024 >= length) else { bail!("{} is too big for a memory expansion", image.display()) };
+    if length == size as u64 * 1024 { return Ok((image.into(), size)) }
+    let mut all = fs::read(image)?;
+    all.resize(size as usize * 1024, 0);
+    fs::create_dir_all(dir)?;
+    let copy = dir.join("memory.reu");
+    fs::write(&copy, all)?;
+    Ok((copy, size))
+}
+/// Whether a file can use a memory expansion: a cartridge has its port, and a tune has no use for one.
+pub fn takes_memory(file: &Path) -> bool { !["crt", "sid"].contains(&extension(file).as_str()) }
 
 /// Lets VICE's own next-disk shortcut work.
 pub fn flip_list(sides: &[PathBuf]) -> String {
@@ -142,7 +159,7 @@ pub struct Vice { child: Child, pub port: u16 }
 impl Vice {
     /// Only if a newer VICE hasn't taken its place.
     fn forget(&self) { let _ = RUNNING.compare_exchange(self.child.id() as i32, 0, Ordering::SeqCst, Ordering::SeqCst); }
-    pub fn start(bin: &Path, setup: &Setup, file: &Path, sides: &[PathBuf], dir: &Path) -> Result<Vice> {
+    pub fn start(bin: &Path, setup: &Setup, file: &Path, sides: &[PathBuf], memory: Option<&Path>, dir: &Path) -> Result<Vice> {
         let (standard, flips) = (dir.join("standard.ini"), dir.join("disks.vfl"));
         fs::create_dir_all(dir)?;
         fs::write(&standard, STANDARD)?;
@@ -150,9 +167,10 @@ impl Vice {
         for f in [&setup.config, &setup.cartridge].into_iter().flatten() {
             if !f.is_file() { bail!("{} needs {}, which isn't there", setup.name, f.display()) }
         }
+        let memory = memory.map(|m| fit_memory(m, dir)).transpose()?;
         let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let mut c = Command::new(bin.join(program(file)));
-        c.args(arguments(&Start { setup, file, port, standard: &standard, flip_list: (sides.len() > 1).then_some(&flips) }));
+        c.args(arguments(&Start { setup, file, port, standard: &standard, flip_list: (sides.len() > 1).then_some(&flips), memory: memory.as_ref().map(|m| (m.0.as_path(), m.1)) }));
         c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         // VICE on the Mac starts through a script, so keep them together to stop both.
         #[cfg(unix)]

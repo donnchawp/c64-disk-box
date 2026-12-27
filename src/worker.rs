@@ -181,8 +181,11 @@ impl<F: Fetch> Keeper<F> {
     fn check_files(&mut self, r: &Release) -> bool {
         let empty = !self.has_files(r);
         // With the drive unplugged, everything looks empty.
-        if !self.library.as_ref().is_some_and(|l| l.connected()) || self.store.get::<bool>("empty", &r.key) == Some(empty) { return false }
-        self.store.put("empty", &r.key, &empty).is_ok()
+        let Some(l) = self.library.as_ref().filter(|l| l.connected()) else { return false };
+        let data = empty && !l.memory(r, None).is_empty();
+        let was = |space| self.store.get::<bool>(space, &r.key);
+        if was("empty") == Some(empty) && was("only data").unwrap_or(false) == data { return false }
+        self.store.put("only data", &r.key, &data).and_then(|_| self.store.put("empty", &r.key, &empty)).is_ok()
     }
 
     /// Finds the picture and details for a release on screen.

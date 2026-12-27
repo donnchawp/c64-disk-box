@@ -1,8 +1,9 @@
 use crate::vice::*;
 use std::{io::{Read, Write}, net::TcpListener, path::{Path, PathBuf}, thread};
 
-fn args(setup: Setup, file: &str, flip: Option<&str>) -> Vec<String> {
-    arguments(&Start { setup: &setup, file: Path::new(file), port: 6510, standard: Path::new("/app/standard.ini"), flip_list: flip.map(Path::new) })
+fn args(setup: Setup, file: &str, flip: Option<&str>) -> Vec<String> { args_with(setup, file, flip, None) }
+fn args_with(setup: Setup, file: &str, flip: Option<&str>, memory: Option<(&Path, u32)>) -> Vec<String> {
+    arguments(&Start { setup: &setup, file: Path::new(file), port: 6510, standard: Path::new("/app/standard.ini"), flip_list: flip.map(Path::new), memory })
         .iter().map(|a| a.to_string_lossy().into_owned()).collect()
 }
 fn has(a: &[String], want: &[&str]) -> bool { a.windows(want.len()).any(|w| w == want) }
@@ -174,7 +175,7 @@ fn stopping_vice_stops_everything_it_started() {
     // Like VICE's launcher, but with a child that ignores polite requests.
     std::fs::write(&bin, format!("#!/bin/bash\n(trap '' TERM; echo $BASHPID > '{}'; while true; do sleep 0.1; done) &\nwait\n", note.display()).replace("$BASHPID", "$(sh -c 'echo $PPID')")).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let v = Vice::start(d.path(), &Setup::default(), Path::new("/x/a.d64"), &[], &d.path().join("t")).unwrap();
+    let v = Vice::start(d.path(), &Setup::default(), Path::new("/x/a.d64"), &[], None, &d.path().join("t")).unwrap();
     let pid = loop { if let Some(p) = std::fs::read_to_string(&note).ok().filter(|p| p.ends_with('\n')) { break p.trim().to_string() } thread::sleep(std::time::Duration::from_millis(10)) };
     let alive = || std::process::Command::new("kill").args(["-0", &pid]).stderr(std::process::Stdio::null()).status().unwrap().success();
     assert!(alive());
@@ -192,7 +193,7 @@ fn the_disk_is_ejected_before_vice_is_stopped() {
     let bin = d.path().join("x64sc");
     std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut v = Vice::start(d.path(), &Setup::default(), Path::new("/x/a.d64"), &[], &d.path().join("t")).unwrap();
+    let mut v = Vice::start(d.path(), &Setup::default(), Path::new("/x/a.d64"), &[], None, &d.path().join("t")).unwrap();
     let (m, h) = fake_monitor("");
     v.port = m.0;
     drop(v);
@@ -213,4 +214,30 @@ fn a_tape_has_its_own_setup_whatever_kind_of_release_it_is_in() {
     assert_eq!([name("a.t64"), name("a.d64")], ["Datasette", "My VICE"]);
     choose_for_release(&s, "42", "My VICE").unwrap();
     assert_eq!(name("a.t64"), "My VICE");
+}
+
+#[test]
+fn a_memory_image_is_given_to_the_program_that_needs_it() {
+    let ar = || Setup { cartridge: Some("/my/ar6.crt".into()), ..Default::default() };
+    let memory = Some((Path::new("/x/film.reu"), 16384));
+    // It uses the cartridge port, so the setup's cartridge stays out. The library's file must never be written to.
+    let a = args_with(ar(), "/x/player.prg", None, memory);
+    assert!(has(&a, &["-reu"]) && has(&a, &["-reusize", "16384", "+reuimagerw", "-reuimage", "/x/film.reu"]), "{a:?}");
+    assert!(!a.contains(&"-cartcrt".to_string()), "{a:?}");
+    // A game on cartridge has that port, and a tune has no use for it.
+    for file in ["/x/game.crt", "/x/a.sid"] { assert!(!args_with(ar(), file, None, memory).contains(&"-reu".to_string()), "{file}") }
+}
+
+#[test]
+fn a_memory_image_of_an_odd_size_is_made_up_to_one_vice_accepts() {
+    let d = tempfile::tempdir().unwrap();
+    let (image, work) = (d.path().join("a.reu"), d.path().join("work"));
+    std::fs::write(&image, vec![7; 1920 * 1024]).unwrap();
+    let (copy, size) = fit_memory(&image, &work).unwrap();
+    let made = std::fs::read(&copy).unwrap();
+    assert_eq!((size, made.len(), made[1920 * 1024 - 1], made[1920 * 1024]), (2048, 2048 * 1024, 7, 0));
+    assert_eq!(std::fs::metadata(&image).unwrap().len(), 1920 * 1024);
+    // One that fits is used where it is.
+    std::fs::write(&image, vec![7; 512 * 1024]).unwrap();
+    assert_eq!(fit_memory(&image, &work).unwrap(), (image, 512));
 }

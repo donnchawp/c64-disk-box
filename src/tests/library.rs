@@ -100,3 +100,20 @@ fn renaming_a_range_folder_does_not_make_its_games_new() {
     let new = Snapshot::from([("B/BOMB - BOOP".to_string(), vec!["Bomb Jack".to_string(), "Boop".to_string()])]);
     assert_eq!(new_titles(&old, &new), [("B/BOMB - BOOP".to_string(), "Boop".to_string())]);
 }
+
+#[test]
+fn memory_images_are_not_programs_and_the_likeliest_comes_first() {
+    let d = tempfile::tempdir().unwrap();
+    let l = lib(d.path());
+    let r = merge(vec![entry("CSDB-demos-year", "2026/G/Let it Go", 1, "Let it Go", "G", 2026)]).remove(0);
+    let at = |f: &str| touch(d.path(), &format!("Demos/CSDB/Year/2026/G/Let it Go/{f}"));
+    at("a_sid.reu");
+    at("let_it_go.REU");
+    assert!(names(&l, &r).is_empty());
+    at("Extra/let_it_go.reu");
+    at("let_it_go.prg");
+    let files = l.files(&r);
+    assert_eq!(names(&l, &r), ["let_it_go.prg"]);
+    let images: Vec<String> = l.memory(&r, files.first().map(|f| f.as_path())).iter().map(|f| f.strip_prefix(d.path().join("Demos/CSDB/Year/2026/G/Let it Go")).unwrap().display().to_string()).collect();
+    assert_eq!(images, ["let_it_go.REU", "a_sid.reu", "Extra/let_it_go.reu"]);
+}

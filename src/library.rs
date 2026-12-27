@@ -54,6 +54,15 @@ impl Library {
         files
     }
 
+    /// Images of a memory expansion. They are data for a program, the likeliest for this one first: beside it, then named most like it.
+    pub fn memory(&self, r: &Release, program: Option<&Path>) -> Vec<PathBuf> {
+        let mut all: Vec<PathBuf> = self.spot(r).filter(|d| d.is_dir()).map(|d| inside(&d)).unwrap_or_default().into_iter().map(|f| f.1).filter(|f| extension(f) == "reu").collect();
+        let stem = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+        let alike = |f: &Path| program.map_or(0, |p| stem(f).chars().zip(stem(p).chars()).take_while(|(a, b)| a == b).count());
+        all.sort_by_cached_key(|f| (program.is_some_and(|p| p.parent() != f.parent()), std::cmp::Reverse(alike(f)), f.clone()));
+        all
+    }
+
     /// The list Assembly64 leaves in the library, unless it belongs to an older update.
     pub fn list_from_library(&self, collection: &str) -> Option<Captured> {
         let list = self.root.join(self.folders.get(collection)?).join(".releaselog.json");
@@ -144,7 +153,8 @@ pub fn everything(dir: &Path) -> BTreeMap<String, PathBuf> {
     out
 }
 
-fn playable(dir: &Path) -> Vec<PathBuf> {
+/// Everything in a folder and those inside it, with how deep each is.
+fn inside(dir: &Path) -> Vec<(u8, PathBuf)> {
     fn walk(dir: &Path, depth: u8, out: &mut Vec<(u8, PathBuf)>) {
         for p in names(dir).into_iter().map(|n| dir.join(n)) {
             if p.is_dir() { if depth < 3 { walk(&p, depth + 1, out) } } else { out.push((depth, p)) }
@@ -152,6 +162,11 @@ fn playable(dir: &Path) -> Vec<PathBuf> {
     }
     let mut found = vec![];
     walk(dir, 0, &mut found);
+    found
+}
+
+fn playable(dir: &Path) -> Vec<PathBuf> {
+    let found = inside(dir);
     let mut files: Vec<_> = found.into_iter().filter_map(|(depth, p)| {
         let rank = PLAYABLE.iter().position(|e| *e == extension(&p))?;
         let name = p.file_name()?.to_string_lossy().to_lowercase();

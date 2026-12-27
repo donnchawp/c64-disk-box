@@ -1,7 +1,7 @@
 // Pieces shared by the pages.
 export struct Tile {
     key: string, name: string, kind: string, group: string, date: string, reason: string,
-    place: int, is-new: bool, ai: bool, empty: bool, versions: int, note: string, on-csdb: bool,
+    place: int, is-new: bool, ai: bool, empty: bool, lacks: string, versions: int, note: string, on-csdb: bool,
     starred: bool, liked: bool, has-image: bool, image: image,
 }
 export struct Row { header: string, tiles: [Tile] }
@@ -155,7 +155,7 @@ export component Screen inherits Rectangle {
     if !tile.has-image: Text { width: parent.width - 24px; text: tile.name; color: #9a94c8; font-size: 15px; wrap: word-wrap; horizontal-alignment: center; }
     if !tile.has-image: Text { y: 8px; width: parent.width - 16px; text: tile.note; color: #8a86a0; font-size: 12px; horizontal-alignment: right; }
     t := TouchArea { mouse-cursor: tile.empty ? default : pointer; clicked => { if (!tile.empty) { Do.run(tile.key); } } }
-    if tile.empty: Rectangle { background: #211d30c0; Text { width: parent.width - 20px; text: "No files in Assembly64"; color: white; font-size: 14px; wrap: word-wrap; horizontal-alignment: center; } }
+    if tile.empty: Rectangle { background: #211d30c0; Text { width: parent.width - 20px; text: tile.lacks; color: white; font-size: 14px; wrap: word-wrap; horizontal-alignment: center; } }
     if t.has-hover && !tile.empty: Rectangle {
         background: #211d30b0;
         Text { text: tile.versions > 1 ? tile.versions + " versions" : "Run in VICE"; color: white; font-size: 16px; font-weight: 700; }
@@ -239,7 +239,7 @@ export component ItemLine inherits Rectangle {
         VerticalLayout {
             width: 104px; alignment: center;
             if !tile.empty: Btn { height: 30px; pad: 8px; strong: tile.versions <= 1; text: tile.versions > 1 ? tile.versions + " versions" : "Run"; clicked => { Do.run(tile.key); } }
-            if tile.empty: Text { text: "No files in Assembly64"; color: C.quiet; font-size: 12px; wrap: word-wrap; horizontal-alignment: center; }
+            if tile.empty: Text { text: tile.lacks; color: C.quiet; font-size: 12px; wrap: word-wrap; horizontal-alignment: center; }
         }
     }
 }

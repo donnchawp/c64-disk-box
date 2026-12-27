@@ -715,3 +715,47 @@ fn the_setup_chosen_for_tapes_in_settings_runs_them() {
         assert_eq!(run(), "My VICE");
     })
 }
+
+#[cfg(unix)]
+#[test]
+fn another_memory_image_can_be_chosen_for_the_same_program() {
+    on_stage(|s| {
+        let w = with_competitions();
+        fs::write(w.at("vice/x64sc"), "#!/bin/sh\necho \"$@\" >> \"$0.log\"\nexec sleep 30\n").unwrap();
+        let d = w.at("lib/Party/2026/Zoo 2026/C64 Music/01. Group1");
+        fs::remove_file(d.join("tune1.d64")).unwrap();
+        for f in ["a.prg", "b.prg"] { fs::write(d.join(f), f).unwrap() }
+        for f in ["one.reu", "two.reu"] { fs::write(d.join(f), vec![1; 128 * 1024]).unwrap() }
+        let v = at_competitions(s, &w);
+        click(&v, "Zoo 2026");
+        s.until("its entries", || tiles(&v).len() == 6);
+        let log = || fs::read_to_string(w.at("vice/x64sc.log")).unwrap_or_default().lines().last().unwrap_or_default().to_string();
+        v.window.global::<Do>().invoke_run(tile(&v, "Group1").0);
+        s.until("the first", || log().contains("a.prg") && log().contains("one.reu"));
+        assert_eq!(v.window.get_memory().iter().collect::<Vec<_>>(), ["one.reu", "two.reu"]);
+        v.window.invoke_play_file(1);
+        s.until("the other program", || log().contains("b.prg"));
+        v.window.invoke_play_memory(1);
+        s.until("the other image", || log().contains("b.prg") && log().contains("two.reu"));
+        assert_eq!(v.window.get_memory_name(), "two.reu");
+    })
+}
+
+#[test]
+fn a_release_with_only_a_memory_image_says_its_program_is_missing() {
+    on_stage(|s| {
+        let w = with_competitions();
+        for (n, reu) in [(1, true), (2, false)] {
+            let d = w.at("lib/Party/2026/Zoo 2026/C64 Music").join(format!("0{n}. Group{n}"));
+            fs::remove_file(d.join(format!("tune{n}.d64"))).unwrap();
+            if reu { fs::write(d.join("a.reu"), "data").unwrap() }
+            // An older version of the app only noted that there was nothing to run.
+            w.store().put("empty", &format!("CSDB-music-year-party-group|2026/Zoo 2026/C64 Music/0{n}. Group{n}"), &true).unwrap();
+        }
+        let v = at_competitions(s, &w);
+        click(&v, "Zoo 2026");
+        let lacks = |n: &str| v.window.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).find(|t| t.name == n).map(|t| (t.empty, t.lacks.to_string()));
+        s.until("both notes", || lacks("Group1") == Some((true, "Program missing".into())) && lacks("Group2") == Some((true, "No files in Assembly64".into())));
+        assert_eq!(lacks("Group4").map(|l| l.0), Some(false));
+    })
+}

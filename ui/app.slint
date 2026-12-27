@@ -112,6 +112,8 @@ export component App inherits Window {
     in property <bool> can-type-run;
     in property <bool> can-fix;
     in property <string> file-name;
+    in property <[string]> memory;
+    in property <string> memory-name;
     in property <bool> busy;
     in property <string> email;
     in property <string> email-message;
@@ -145,6 +147,7 @@ export component App inherits Window {
     callback search-box(string);
     callback cols-changed(int);
     callback play-file(int);
+    callback play-memory(int);
     callback play-setup(string);
     callback type-run();
     callback close-vice();
@@ -376,6 +379,7 @@ export component App inherits Window {
                     if can-type-run: VerticalLayout { alignment: center; Btn { height: 28px; pad: 10px; text: "Type RUN"; clicked => { root.type-run(); } } }
                     for d[i] in disks: VerticalLayout { alignment: center; Chip { text: d; on: i == file-index; clicked => { root.play-file(i); } } }
                     if files.length > 0: VerticalLayout { alignment: center; BarMenu { items: files; current: file-index < disks.length ? "Other files" : file-name; chosen(i) => { root.play-file(i + disks.length); } } }
+                    if playing && memory.length > 1: VerticalLayout { alignment: center; BarMenu { items: memory; current: memory-name; chosen(i) => { root.play-memory(i); } } }
                     if playing && can-fix: VerticalLayout { alignment: center; Chip { text: "Fix disks"; clicked => { root.fix-disks(); } } }
                     if playing && setup != "": VerticalLayout { alignment: center; BarMenu { width: 150px; items: Do.setups; current: setup; chosen(i) => { root.play-setup(Do.setups[i]); } } }
                     VerticalLayout { alignment: center; Chip { text: playing ? "Close VICE" : "OK"; clicked => { root.close-vice(); } } }
