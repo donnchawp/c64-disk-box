@@ -1,6 +1,6 @@
 # C64 Disk Box
 
-I used to swap C64 disks with friends years ago. These days I use [Assembly64](https://hackerswithstyle.se/assembly/), and it has more C64 stuff than I'll ever get through, but when it updates I find it hard to see what's new.
+I used to swap C64 disks with friends years ago. These days I use [Assembly64](https://assembly64.hackerswithstyle.se/assembly/index.html), and it has more C64 stuff than I'll ever get through, but when it updates I find it hard to see what's new.
 
 So this makes me a disk. Every time Assembly64 updates you get one demo, two games and a note, like a friend used to send. Click a picture and it runs in [VICE](https://vice-emu.sourceforge.io/).
 
@@ -87,6 +87,12 @@ You can move it all to another folder in **Settings → Your disks**. The only t
 VICE gets a copy of each disk. If a game saves to it, the disk goes into `Saves` and you'll get that one the next time you play. If Assembly64 brings a newer version of the disk, your old one is kept beside it with the date in its name.
 
 The app only reads Assembly64's folders and never writes to them. If a collection's folder goes missing (I've had downloads fail) you'll see its name at the top of the window.
+
+## Support Assembly64
+
+None of this would work without Assembly64. Scooby and friends give it away for free and keep the servers going, so if you enjoy it, buy them a coffee on [Ko-fi](https://ko-fi.com/assembly64) or donate with [PayPal](https://www.paypal.com/donate/?hosted_button_id=8D6YK9LXULYPE). The links are in Settings too.
+
+This app is my own project, so please report problems with it here and not to them.
 
 ## Licence
 

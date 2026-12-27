@@ -185,6 +185,7 @@ export component App inherits Window {
     callback toggle-disk(int);
     callback save-disks(bool);
     callback open-settings();
+    callback open-web(string);
     callback save-email(string);
     callback choose-library();
     callback choose-vice();
@@ -466,6 +467,17 @@ export component App inherits Window {
                         HorizontalLayout { spacing: 12px; Text { width: 100px; text: "VICE"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: vice-place; horizontal-stretch: 1; vertical-alignment: center; } Btn { strong: false; text: "Change…"; clicked => { root.choose-vice(); } } }
                         HorizontalLayout { spacing: 12px; Text { width: 100px; text: "Your disks"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: our-place; horizontal-stretch: 1; vertical-alignment: center; } Btn { strong: false; text: "Change…"; clicked => { root.choose-place(); } } }
                         Plain { text: "Everything this app keeps is in that folder: your boxes and stars, screenshots, and disks you saved to. Changing it moves them all."; }
+                        Rectangle { height: 6px; }
+                        Head2 { text: "About"; }
+                        Plain { text: "Everything in your library comes from Assembly64, which is free. If you enjoy it, please support the people who make it."; }
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            Btn { text: "Ko-fi"; clicked => { root.open-web("https://ko-fi.com/assembly64"); } }
+                            Btn { text: "PayPal"; clicked => { root.open-web("https://www.paypal.com/donate/?hosted_button_id=8D6YK9LXULYPE"); } }
+                            Btn { strong: false; text: "Assembly64's website"; clicked => { root.open-web("https://assembly64.hackerswithstyle.se/assembly/index.html"); } }
+                        }
+                        Plain { text: "C64 Disk Box is a separate, free program. Its code is on GitHub, and that's the place to report a problem with it."; }
+                        HorizontalLayout { alignment: start; Btn { strong: false; text: "C64 Disk Box on GitHub"; clicked => { root.open-web("https://github.com/donnchawp/c64-disk-box"); } } }
                     }
                 }
             }

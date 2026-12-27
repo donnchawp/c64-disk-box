@@ -364,6 +364,7 @@ impl View {
         on!(on_toggle_disk, |v, i| v.toggle_disk(i as usize));
         on!(on_save_disks, |v, automatic| v.save_disks(automatic));
         on!(on_hide_missing, |v| if hide_missing(&v.store, &v.missing.borrow()).is_ok() { v.window.set_missing("".into()) });
+        on!(on_open_web, |v, address| v.open_page(&address));
         on!(on_open_settings, |v| { v.window.set_settings_message("".into()); v.window.set_email_message("".into()); v.go(Page::Settings) });
         on!(on_save_email, |v, t| match set_contact(&v.store, &t) {
             Ok(()) => { v.asked.borrow_mut().clear(); v.window.set_email(contact(&v.store).unwrap_or_default().into()); v.window.set_email_message("Saved".into()) }
