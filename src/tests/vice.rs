@@ -261,3 +261,25 @@ fn a_vice_that_says_nothing_has_not_started_the_next_program() {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     assert!(Monitor(l.local_addr().unwrap().port()).autostart(Path::new("/x/2.prg")).is_err());
 }
+
+fn put_vice(dir: &Path) { std::fs::create_dir_all(dir).unwrap(); std::fs::write(dir.join(format!("x64sc{}", std::env::consts::EXE_SUFFIX)), "").unwrap() }
+
+/// On Windows, Assembly64 is told where the program itself is. On a Mac, it's an app beside the folder of programs.
+#[test]
+fn finds_the_vice_that_assembly64_uses() {
+    for program in ["VICE/bin/x64sc.exe", "VICE/x64sc.app"] {
+        let d = tempfile::tempdir().unwrap();
+        put_vice(&d.path().join("VICE/bin"));
+        std::fs::create_dir_all(d.path().join(".assembly64/db")).unwrap();
+        std::fs::write(d.path().join(".assembly64/db/emulators.json"), serde_json::json!([{ "path": d.path().join(program) }]).to_string()).unwrap();
+        assert_eq!(crate::vice::find(d.path()), Some(d.path().join("VICE/bin")), "{program}");
+    }
+}
+
+#[test]
+fn vice_can_be_chosen_by_its_own_folder_or_the_one_with_the_programs() {
+    let d = tempfile::tempdir().unwrap();
+    put_vice(&d.path().join("VICE/bin"));
+    for chosen in ["VICE", "VICE/bin"] { assert_eq!(crate::vice::folder_in(&d.path().join(chosen)), Some(d.path().join("VICE/bin"))) }
+    assert_eq!(crate::vice::folder_in(d.path()), None);
+}
