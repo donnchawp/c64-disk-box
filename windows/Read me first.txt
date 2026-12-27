@@ -11,6 +11,8 @@ You need Assembly64, with some collections installed, and VICE 3.9 (the GTK3 ver
 
 Screenshots come from CSDb. They need an e-mail address in Settings, because CSDb asks for one. It is only sent to CSDb.
 
+To find those screenshots, the names and groups of what you look at are sent to Assembly64's server. Nothing about you is sent.
+
 The app only reads your Assembly64 folders. What it keeps goes in "C64 Disk Box" in your Documents.
 
 It is free software under the GPL, version 3. See LICENSE. The source code is in source.zip.
