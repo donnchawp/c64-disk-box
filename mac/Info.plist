@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>C64 Disk Box</string>
+	<key>CFBundleDisplayName</key><string>C64 Disk Box</string>
+	<key>CFBundleIdentifier</key><string>io.github.donnchawp.c64-disk-box</string>
+	<key>CFBundleExecutable</key><string>c64-disk-box</string>
+	<key>CFBundleIconFile</key><string>icon</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleShortVersionString</key><string>VERSION</string>
+	<key>CFBundleVersion</key><string>VERSION</string>
+	<key>LSMinimumSystemVersion</key><string>11.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSHumanReadableCopyright</key><string>GPL-3.0-only</string>
+	<key>NSDocumentsFolderUsageDescription</key><string>Your disks, stars, pictures and saves are kept in a folder in Documents.</string>
+	<key>NSRemovableVolumesUsageDescription</key><string>Your Assembly64 library may be on this drive. It is only ever read.</string>
+	<key>NSNetworkVolumesUsageDescription</key><string>Your Assembly64 library may be on this drive. It is only ever read.</string>
+	<key>NSDesktopFolderUsageDescription</key><string>Your Assembly64 library or your disks may be in a folder here.</string>
+	<key>NSDownloadsFolderUsageDescription</key><string>Your Assembly64 library or your disks may be in a folder here.</string>
+</dict>
+</plist>

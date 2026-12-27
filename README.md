@@ -4,9 +4,11 @@ Each time [Assembly64](https://hackerswithstyle.se/assembly/) updates, this make
 
 You need Assembly64, which does all the downloading, and VICE 3.9. So far it has only been tried on a Mac.
 
-    make run
+    make install
 
-You need [Rust](https://rustup.rs). `make help` lists the other commands.
+You need [Rust](https://rustup.rs). On a Mac, that puts **C64 Disk Box** in Applications. Run it again to update the app. The first time it opens, macOS asks if it can use Documents, and the drive with your library if that's an external one. It asks again after an update, because the app isn't signed with an Apple developer account.
+
+`make run` starts it without installing anything, and `make help` lists the other commands.
 
 ## Using it
 

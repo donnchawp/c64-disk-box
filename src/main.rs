@@ -18,11 +18,14 @@ fn run() -> Result<()> {
     let v = view::open(&home, place, Web::default(), Duration::from_secs(1))?;
     // Once the window system is up, or it would put its own icon back.
     #[cfg(target_os = "macos")]
-    slint::Timer::single_shot(Duration::ZERO, dock_icon);
+    if !packaged() { slint::Timer::single_shot(Duration::ZERO, dock_icon) }
     v.window.run()?;
     v.close();
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+fn packaged() -> bool { std::env::current_exe().is_ok_and(|p| p.parent().is_some_and(|d| d.ends_with("Contents/MacOS"))) }
 
 /// The Dock only knows icons from packaged apps, so an app run straight from a build has to bring its own.
 #[cfg(target_os = "macos")]
