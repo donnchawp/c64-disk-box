@@ -29,12 +29,20 @@ pub fn begin(s: &Store, p: &Place, r: &Release, dir: &Path, files: &[PathBuf]) -
     let id = r.id.map(|i| format!(" ({i})")).unwrap_or_default();
     let title = safe(&if r.group.is_empty() { format!("{}{id}", r.name) } else { format!("{} - {}{id}", r.name, r.group) });
     let mut ready = Ready { disks: vec![], set_aside: false };
+    let inside = |f: &PathBuf| f.strip_prefix(dir).unwrap_or(f).iter().map(|p| safe(&p.to_string_lossy())).filter(|p| p != "_").collect::<PathBuf>();
+    let key_of = |f: &PathBuf| format!("{}\n{}", r.key, inside(f).display());
     for (n, f) in files.iter().enumerate() {
         if !WRITABLE.contains(&extension(f).as_str()) { ready.disks.push(f.clone()); continue }
-        let place: PathBuf = Path::new(&title).join(f.strip_prefix(dir).unwrap_or(f).iter().map(|p| safe(&p.to_string_lossy())).filter(|p| p != "_").collect::<PathBuf>());
-        let key = format!("{}\n{}", r.key, place.strip_prefix(&title)?.display());
+        let place = Path::new(&title).join(inside(f));
+        let key = key_of(f);
         let mut start = fs::read(f).with_context(|| format!("can't read {}", f.display()))?;
         let from = fingerprint(&start);
+        if !s.has(KEPT, &key) {
+            // Saved when the release was run from another copy, which may spell the same disk's name differently.
+            let same = |old: &str| old.split_once('\n').is_some_and(|(k, p)| k == r.key && Path::new(p).file_name().map(|n| n.to_ascii_lowercase()) == f.file_name().map(|n| n.to_ascii_lowercase()));
+            let taken: Vec<String> = files.iter().map(key_of).collect();
+            if let Some((old, k)) = s.all::<Kept>(KEPT).into_iter().find(|(old, k)| k.from == from && same(old) && !taken.contains(old)) { s.put(KEPT, &key, &k)?; s.remove(KEPT, &old)? }
+        }
         if let Some(k) = s.get::<Kept>(KEPT, &key) {
             let kept = p.saves().join(&k.file);
             if kept.is_file() && k.from == from { start = fs::read(&kept)? }

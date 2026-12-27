@@ -1,10 +1,10 @@
 import { Palette, ScrollView, ListView, LineEdit, ComboBox } from "std-widgets.slint";
-import { Tile, Row, Line, GroupLine, ItemLine, Disk, DiskBox, C, Do, Btn, Mark, Pick, TileView, BoxView, BarMenu, Link } from "parts.slint";
+import { Tile, Row, Line, GroupLine, ItemLine, PartyLine, MoreLine, YearLink, Disk, DiskBox, C, Do, Btn, Mark, Pick, TileView, BoxView, BarMenu, Link } from "parts.slint";
 export { Do }
 export struct SetupRow { name: string, about: string, fixed: bool }
 export struct KindRow { kind: string, setup: string }
 export struct FileRow { name: string, disk: int }
-export enum Page { mixed, box, tiles, versions, settings, disks, empty, found, group }
+export enum Page { mixed, box, tiles, versions, settings, disks, empty, found, group, competitions }
 
 component Chip inherits Rectangle {
     in property <string> text; in property <bool> on; callback clicked;
@@ -30,10 +30,12 @@ component Lines inherits ListView {
     in property <int> stamp;
     changed stamp => { self.content-y = 0; }
     for l in lines: Rectangle {
-        height: l.header != "" ? 42px : l.group != "" ? 40px : 50px;
+        height: l.header != "" ? 42px : l.group != "" || l.party != "" || l.more != "" ? 40px : 50px;
         if l.header != "": Text { x: 32px; y: 14px; text: l.header; font-size: 18px; font-weight: 700; color: C.ink; }
         if l.group != "": GroupLine { x: 20px; width: parent.width - 48px; line: l; }
-        if l.header == "" && l.group == "": ItemLine { x: 20px; width: parent.width - 48px; line: l; }
+        if l.party != "": PartyLine { x: 20px; width: parent.width - 48px; line: l; }
+        if l.more != "": MoreLine { x: 20px; width: parent.width - 48px; line: l; }
+        if l.header == "" && l.group == "" && l.party == "" && l.more == "": ItemLine { x: 20px; width: parent.width - 48px; line: l; }
     }
 }
 component Kinds inherits HorizontalLayout {
@@ -89,6 +91,17 @@ export component App inherits Window {
     in property <string> group-summary;
     in property <int> group-kind;
     in property <int> group-stamp;
+    in property <[Line]> year-lines;
+    in property <string> year-summary;
+    in property <int> year;
+    in-out property <string> year-text;
+    in property <[string]> years;
+    // 0 when there is none.
+    in property <int> older;
+    in property <int> newer;
+    in property <int> year-stamp;
+    in property <[YearLink]> other-years;
+    in property <bool> can-go-back;
 
     in property <string> status;
     in property <bool> playing;
@@ -122,6 +135,8 @@ export component App inherits Window {
     callback set-found-kind(int);
     callback set-group-kind(int);
     callback open(string);
+    callback open-competitions();
+    callback set-year(int);
     callback back();
     callback another();
     callback star-disc();
@@ -165,8 +180,8 @@ export component App inherits Window {
                     shelf := VerticalLayout {
                         alignment: start; spacing: 2px;
                         for b in boxes: BoxView {
-                            box: b; open: b.name == root.open-box; selected: root.selected;
-                            toggle => { root.open-box = root.open-box == b.name ? "" : b.name; }
+                            box: b; open: b.opens ? page == Page.competitions : b.name == root.open-box; selected: root.selected;
+                            toggle => { if (b.opens) { root.open-competitions(); } else { root.open-box = root.open-box == b.name ? "" : b.name; } }
                             pick(id) => { root.open(id); }
                         }
                     }
@@ -239,8 +254,15 @@ export component App inherits Window {
                     visible: page == Page.tiles; width: 100%; height: 100%;
                     VerticalLayout {
                         padding: 32px; padding-bottom: 10px; spacing: 4px; vertical-stretch: 0;
-                        HorizontalLayout { spacing: 10px; alignment: start; Heading { text: heading; } if can-star: VerticalLayout { alignment: center; Mark { shape: "★"; on: disc-starred; lit: #c08a00; label: "Favourite this disk"; tip: disc-starred ? "Remove disk from favourites" : "Add disk to favourites"; clicked => { root.star-disc(); } } } if party-on-csdb: VerticalLayout { alignment: center; Link { label: "Open " + heading + " on CSDb"; clicked => { root.visit-party(); } } } }
+                        HorizontalLayout { spacing: 10px; alignment: start; if can-go-back: VerticalLayout { alignment: center; Btn { strong: false; text: "Back"; clicked => { root.back(); } } } Heading { text: heading; } if can-star: VerticalLayout { alignment: center; Mark { shape: "★"; on: disc-starred; lit: #c08a00; label: "Favourite this disk"; tip: disc-starred ? "Remove disk from favourites" : "Add disk to favourites"; clicked => { root.star-disc(); } } } if party-on-csdb: VerticalLayout { alignment: center; Link { label: "Open " + heading + " on CSDb"; clicked => { root.visit-party(); } } } }
                         Plain { text: summary; }
+                        if other-years.length > 0: Rectangle {
+                            // As many as fit on each line.
+                            property <int> across: max(1, floor((main.width - 124px) / 48px));
+                            height: ceil(other-years.length / across) * 28px;
+                            Text { x: 0; height: 28px; text: "Also"; color: C.quiet; font-size: 14px; vertical-alignment: center; }
+                            for y[i] in other-years: Btn { x: 44px + mod(i, across) * 48px; y: floor(i / across) * 28px; width: 46px; height: 26px; pad: 4px; strong: false; text: y.text; clicked => { Do.open-party(y.id); } }
+                        }
                     }
                     Tiles { rows: tile-rows; stamp: tile-stamp; }
                 }
@@ -268,6 +290,21 @@ export component App inherits Window {
                         Plain { text: group-summary; }
                     }
                     Lines { lines: group-lines; stamp: group-stamp; }
+                }
+                VerticalLayout {
+                    visible: page == Page.competitions; width: 100%; height: 100%;
+                    VerticalLayout {
+                        padding: 32px; padding-bottom: 10px; spacing: 12px; vertical-stretch: 0;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Heading { text: "All competitions"; horizontal-stretch: 1; }
+                            if older > 0: Btn { strong: false; text: "‹ " + older; clicked => { root.set-year(older); } }
+                            ComboBox { width: 96px; model: years; current-value <=> root.year-text; selected(y) => { root.set-year(y.to-float()); } }
+                            if newer > 0: Btn { strong: false; text: newer + " ›"; clicked => { root.set-year(newer); } }
+                        }
+                        Plain { text: year-summary; }
+                    }
+                    Lines { lines: year-lines; stamp: year-stamp; }
                 }
                 if page == Page.empty: VerticalLayout {
                     padding: 60px; spacing: 14px; alignment: center;

@@ -57,6 +57,14 @@ impl Kind {
         else { Kind::Other }
     }
 
+    /// What to call one of them, or nothing if it isn't known.
+    pub fn one(self) -> &'static str {
+        match self {
+            Kind::Demo => "Demo", Kind::Game => "Game", Kind::Graphics => "Graphics", Kind::Music => "Music",
+            Kind::Tool => "Tool", Kind::Discmag => "Discmag", Kind::Intro => "Intro", Kind::Other => "",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Kind::Demo => "Demos", Kind::Game => "Games", Kind::Graphics => "Graphics", Kind::Music => "Music",

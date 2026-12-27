@@ -415,3 +415,285 @@ fn csdb_is_not_asked_about_results_that_were_only_typed_past() {
         assert!(!c.asked.lock().unwrap().iter().any(|u| u.contains("id=902")));
     })
 }
+
+/// A world that also has competitions: four in 2026, one of them small, and an older one.
+fn with_competitions() -> World {
+    let w = World::new();
+    let folders = [("CSDB-games", "Games"), ("CSDB-music", "Music"), ("CSDB-music-year-party-group", "Party")].map(|(n, f)| format!(r#"{{"name":"{n}","absoluteInstallationPath":"{f}"}}"#));
+    fs::write(w.at("home/.assembly64/persistent/artifacts.json"), format!("[{}]", folders.join(","))).unwrap();
+    let enter = |party: &str, n: usize| for i in 1..=n { let f = w.at("lib/Party").join(party).join(format!("C64 Music/0{i}. Group{i}")); fs::create_dir_all(&f).unwrap(); fs::write(f.join(format!("tune{i}.d64")), format!("{party} {i}")).unwrap() };
+    for (p, n) in [("2026/Zoo 2026", 6), ("2026/Arok 2026", 5), ("2026/Tiny 2026", 1), ("2019/Zoo 2019", 2)] { enter(p, n) }
+    // The library has the title of one entry.
+    super::touch(&w.at("lib"), "Music/D/Dream/tune3.d64");
+    fs::write(w.at("lib/Music/D/Dream/tune3.d64"), "2026/Zoo 2026 3").unwrap();
+    w
+}
+fn listed(v: &View) -> Vec<String> { v.window.get_year_lines().iter().map(|l| [l.title, l.more].concat()).collect() }
+fn tiles(v: &View) -> Vec<String> { v.window.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).map(|t| t.name.to_string()).collect() }
+fn click(v: &View, title: &str) {
+    let l = v.window.get_year_lines().iter().chain(v.window.get_found_lines().iter()).find(|l| l.title == title).unwrap();
+    v.window.global::<Do>().invoke_open_party(l.party)
+}
+/// Opens the page once the library has been read.
+fn at_competitions(s: &Stage, w: &World) -> Rc<View> {
+    let v = w.open(Csdb::default());
+    s.until("the box", || v.window.get_boxes().iter().any(|b| b.opens));
+    s.until("the first disk", || !shown(&v).is_empty());
+    v.window.invoke_open_competitions();
+    s.until("this year's", || listed(&v).len() == 3);
+    v
+}
+
+#[test]
+fn competitions_are_shown_a_year_at_a_time_with_small_ones_folded() {
+    on_stage(|s| {
+        let w = with_competitions();
+        let v = at_competitions(s, &w);
+        assert_eq!(listed(&v), ["Zoo 2026", "Arok 2026", "1 with fewer than five entries"]);
+        v.window.global::<Do>().invoke_show_more();
+        assert_eq!(listed(&v).last().unwrap(), "Tiny 2026");
+        // The arrow goes past the years with none, and a year of small ones isn't folded.
+        assert_eq!((v.window.get_older(), v.window.get_newer()), (2019, 0));
+        v.window.invoke_set_year(2019);
+        s.until("the older year", || listed(&v) == ["Zoo 2019"]);
+        assert_eq!((v.window.get_older(), v.window.get_newer()), (0, 2026));
+        // The menu agrees, also once the window has caught up and after the library has been read again.
+        s.run(100);
+        assert_eq!(v.window.get_year_text(), "2019");
+    })
+}
+
+#[test]
+fn going_back_from_a_competition_returns_to_where_it_was_opened() {
+    on_stage(|s| {
+        let w = with_competitions();
+        let v = at_competitions(s, &w);
+        let picks = shown(&v);
+        click(&v, "Zoo 2026");
+        s.until("its entries and other years", || tiles(&v).len() == 6 && v.window.get_other_years().row_count() == 1);
+        v.window.global::<Do>().invoke_open_party(v.window.get_other_years().row_data(0).unwrap().id);
+        s.until("the other year", || v.window.get_heading() == "Zoo 2019" && tiles(&v).len() == 2);
+        v.window.invoke_back();
+        s.until("the first again", || v.window.get_heading() == "Zoo 2026" && tiles(&v).len() == 6);
+        v.window.invoke_back();
+        assert_eq!((v.window.get_page(), listed(&v).len()), (Page::Competitions, 3));
+        // From a search it goes back to the results, and clearing the search still leads to the disk.
+        let mixed = v.window.get_boxes().iter().find(|b| b.name.starts_with("Mixed")).unwrap().disks.row_data(0).unwrap();
+        v.window.invoke_open(mixed.id);
+        typed(&v, "zoo");
+        s.until("results", || found(&v).len() > 2 && v.window.get_found_lines().row_data(0).unwrap().header == "Competitions (2)");
+        click(&v, "Zoo 2019");
+        s.until("its entries", || tiles(&v).len() == 2);
+        v.window.invoke_back();
+        assert_eq!(v.window.get_page(), Page::Found);
+        typed(&v, "");
+        assert_eq!((v.window.get_page(), shown(&v)), (Page::Mixed, picks));
+        v.window.invoke_star_disc();
+        assert_eq!(w.store().all::<Kept>("starred disc").len(), 1);
+        assert!(matches!(w.store().all::<Kept>("starred disc")[0].1.what, crate::shelf::What::Mixed(_)));
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_keeps_its_star_and_save_when_its_title_turns_up() {
+    on_stage(|s| {
+        let w = with_competitions();
+        fs::write(w.at("vice/x64sc"), "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -autostart ] && echo saved >> \"$2\"; shift; done\nexec sleep 30\n").unwrap();
+        // Starred and running before the title is known.
+        let v = at_competitions(s, &w);
+        let entry = "CSDB-music-year-party-group|2026/Zoo 2026/C64 Music/03. Group3";
+        let nobody = w.place().index();
+        fs::rename(&nobody, w.at("held")).unwrap();
+        click(&v, "Zoo 2026");
+        s.until("its entries", || tiles(&v).len() == 6);
+        assert_eq!(tiles(&v)[2], "Group3");
+        v.window.global::<Do>().invoke_star(entry.into());
+        v.window.global::<Do>().invoke_run(entry.into());
+        s.run(500);
+        fs::rename(w.at("held"), &nobody).unwrap();
+        v.window.invoke_back();
+        click(&v, "Zoo 2026");
+        s.until("its title", || tiles(&v).len() == 6 && tiles(&v)[2] == "Dream");
+        let tile = v.window.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).find(|t| t.name == "Dream").unwrap();
+        assert!(tile.starred && tile.key != entry && tile.group == "Group3" && tile.place == 3);
+        let stars = w.store().all::<crate::model::Release>("starred release");
+        assert_eq!((stars.len(), stars[0].1.name.as_str()), (1, "Dream"));
+        // The save made while it was changing is the one used next.
+        v.window.invoke_close_vice();
+        v.window.global::<Do>().invoke_run(tile.key);
+        s.run(500);
+        v.window.invoke_close_vice();
+        let saves: Vec<PathBuf> = walk(&w.place().saves());
+        assert_eq!(saves.len(), 1, "{saves:?}");
+        assert_eq!(fs::read_to_string(&saves[0]).unwrap(), "2026/Zoo 2026 3saved\nsaved\n");
+    })
+}
+fn walk(d: &std::path::Path) -> Vec<PathBuf> { fs::read_dir(d).into_iter().flatten().flatten().flat_map(|e| if e.path().is_dir() { walk(&e.path()) } else { vec![e.path()] }).collect() }
+
+#[test]
+fn every_tile_says_what_type_it_is_if_that_is_known() {
+    on_stage(|s| {
+        let w = World::new();
+        for (c, n) in [("CSDB-games", 1), ("CSDB-music", 2), ("CSDB-graphics", 3), ("CSDB-demos", 4), ("Something-new", 5)] {
+            let r = crate::model::merge(vec![super::entry(c, "Known/G", n, "Known", "G", 2026)]).remove(0);
+            crate::shelf::star_release(&w.store(), &r).unwrap();
+        }
+        let v = w.open(Csdb::default());
+        v.window.invoke_open(v.window.get_boxes().row_data(0).unwrap().disks.row_data(0).unwrap().id);
+        s.run(50);
+        let types: Vec<_> = v.window.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).map(|t| t.kind.to_string()).collect();
+        assert_eq!(types, ["Demo", "Game", "Graphics", "Music", ""]);
+    })
+}
+
+#[cfg(unix)]
+const SAVES: &str = "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -autostart ] && echo saved >> \"$2\"; shift; done\nexec sleep 30\n";
+const ENTRY: &str = "CSDB-music-year-party-group|2026/Zoo 2026/C64 Music/03. Group3";
+/// A tile's key, and whether it has a star.
+fn tile(v: &View, name: &str) -> (slint::SharedString, bool) { v.window.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).find(|t| t.name == name).map(|t| (t.key, t.starred)).unwrap() }
+fn saves(w: &World) -> Vec<String> { let mut all: Vec<_> = walk(&w.place().saves()).iter().map(|p| fs::read_to_string(p).unwrap()).collect(); all.sort(); all }
+/// Opens the competition while its titles can't be found, does something, and opens it again when they can.
+fn before_its_title(s: &Stage, w: &World, v: &View, act: impl FnOnce()) {
+    let index = w.place().index();
+    fs::rename(&index, w.at("held")).unwrap();
+    v.window.invoke_open_competitions();
+    click(v, "Zoo 2026");
+    s.until("its entries", || tiles(v).len() == 6);
+    act();
+    s.run(400);
+    fs::rename(w.at("held"), &index).unwrap();
+    v.window.invoke_back();
+    click(v, "Zoo 2026");
+    s.until("its title", || tiles(v).len() == 6 && tiles(v)[2] == "Dream");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_title_turning_up_never_costs_an_earlier_save() {
+    on_stage(|s| {
+        let w = with_competitions();
+        fs::write(w.at("vice/x64sc"), SAVES).unwrap();
+        let v = at_competitions(s, &w);
+        typed(&v, "dream");
+        s.until("dream", || found(&v).contains(&"Dream".into()));
+        let key = v.window.get_found_lines().iter().find(|l| l.tile.name == "Dream").unwrap().tile.key;
+        for _ in 0..2 { v.window.global::<Do>().invoke_run(key.clone()); s.run(400); v.window.invoke_close_vice() }
+        let earlier = "2026/Zoo 2026 3saved\nsaved\n".to_string();
+        assert_eq!(saves(&w), std::slice::from_ref(&earlier));
+        // Started afresh, because nobody knew yet that it was the same.
+        before_its_title(s, &w, &v, || v.window.global::<Do>().invoke_run(ENTRY.into()));
+        v.window.invoke_close_vice();
+        assert!(saves(&w).contains(&earlier), "{:?}", saves(&w));
+    })
+}
+
+#[test]
+fn the_file_chosen_runs_even_if_a_title_has_turned_up() {
+    on_stage(|s| {
+        let w = with_competitions();
+        for d in ["lib/Party/2026/Zoo 2026/C64 Music/03. Group3", "lib/Music/D/Dream"] { for f in ["b.prg", "c.prg"] { fs::write(w.at(d).join(f), f).unwrap() } }
+        let v = at_competitions(s, &w);
+        before_its_title(s, &w, &v, || v.window.global::<Do>().invoke_run(ENTRY.into()));
+        v.window.invoke_play_file(2);
+        assert_eq!(v.window.get_file_name(), "c.prg");
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_is_used_again_if_the_other_copy_spells_the_file_differently() {
+    on_stage(|s| {
+        let w = with_competitions();
+        fs::write(w.at("vice/x64sc"), SAVES).unwrap();
+        fs::remove_file(w.at("lib/Music/D/Dream/tune3.d64")).unwrap();
+        super::touch(&w.at("lib"), "Music/D/Dream/Side/TUNE3.D64");
+        fs::write(w.at("lib/Music/D/Dream/Side/TUNE3.D64"), "2026/Zoo 2026 3").unwrap();
+        let v = at_competitions(s, &w);
+        before_its_title(s, &w, &v, || { v.window.global::<Do>().invoke_run(ENTRY.into()); s.run(400); v.window.invoke_close_vice() });
+        v.window.global::<Do>().invoke_run(tile(&v, "Dream").0);
+        s.run(400);
+        v.window.invoke_close_vice();
+        assert_eq!(saves(&w), ["2026/Zoo 2026 3saved\nsaved\n"]);
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_keeps_its_star_and_save_when_csdb_names_it() {
+    on_stage(|s| {
+        let w = with_competitions();
+        fs::write(w.at("vice/x64sc"), SAVES).unwrap();
+        let v = at_competitions(s, &w);
+        click(&v, "Zoo 2026");
+        s.until("its entries", || tiles(&v).len() == 6);
+        let entry = "CSDB-music-year-party-group|2026/Zoo 2026/C64 Music/05. Group5";
+        v.window.global::<Do>().invoke_star(entry.into());
+        v.window.global::<Do>().invoke_run(entry.into());
+        s.run(400);
+        // Now CSDb's results are known.
+        let e = crate::csdb::Event { id: 77, name: "Zoo 2026".into(), date: None, entries: vec![crate::csdb::EventEntry { id: 5003, name: "Real".into(), compo: "C64 Music".into(), place: 5, image_url: None }] };
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        w.store().put("event", "77", &serde_json::json!({ "asked": now, "value": e })).unwrap();
+        w.store().put("party", "2026|zoo 2026", &77).unwrap();
+        v.window.invoke_back();
+        click(&v, "Zoo 2026");
+        s.until("its title", || tiles(&v).len() == 6 && tiles(&v)[4] == "Real");
+        v.window.invoke_close_vice();
+        assert!(tile(&v, "Real").1);
+        let stars = w.store().all::<crate::model::Release>("starred release");
+        assert_eq!((stars.len(), stars[0].1.name.as_str()), (1, "Real"));
+        v.window.global::<Do>().invoke_run(tile(&v, "Real").0);
+        s.run(400);
+        v.window.invoke_close_vice();
+        assert_eq!(saves(&w), ["2026/Zoo 2026 5saved\nsaved\n"]);
+    })
+}
+
+#[test]
+fn titles_turn_up_in_an_open_competition_once_the_library_has_been_read() {
+    on_stage(|s| {
+        let w = with_competitions();
+        let v = at_competitions(s, &w);
+        let index = w.place().index();
+        fs::rename(&index, w.at("held")).unwrap();
+        click(&v, "Zoo 2026");
+        s.until("its entries", || tiles(&v).len() == 6);
+        s.run(200);
+        fs::rename(w.at("held"), &index).unwrap();
+        v.report(crate::indexer::Report::Changed(vec![]));
+        s.until("its title", || tiles(&v)[2] == "Dream");
+    })
+}
+
+#[test]
+fn a_competition_opens_without_waiting_for_csdb() {
+    on_stage(|s| {
+        let w = with_competitions();
+        set_contact(&w.store(), "me@example.org").unwrap();
+        let csdb = Csdb { slow: 1500, ..Default::default() };
+        let v = w.open(csdb.clone());
+        s.until("the box", || v.window.get_boxes().iter().any(|b| b.opens));
+        v.window.invoke_open_competitions();
+        s.until("this year's", || listed(&v).len() == 3);
+        let asked = || csdb.asked.lock().unwrap().len();
+        let before = asked();
+        s.until("another request", || asked() > before);
+        let t = Instant::now();
+        click(&v, "Zoo 2026");
+        s.until("its entries", || tiles(&v).len() == 6);
+        assert!(t.elapsed() < Duration::from_millis(900), "{:?}", t.elapsed());
+    })
+}
+
+#[test]
+fn the_first_disk_arriving_does_not_take_anyone_off_the_competitions_page() {
+    on_stage(|s| {
+        let w = with_competitions();
+        let v = w.open(Csdb::default());
+        v.window.invoke_open_competitions();
+        s.until("the first disk", || v.window.get_boxes().iter().any(|b| b.name.starts_with("Mixed")));
+        s.run(100);
+        assert_eq!(v.window.get_page(), Page::Competitions);
+    })
+}

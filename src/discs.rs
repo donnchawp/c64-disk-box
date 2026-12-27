@@ -1,5 +1,5 @@
 //! Chooses what goes on a disc, writes its note, and sorts the whole box.
-use crate::model::*;
+use crate::{model::*, party::{competition, holds_parties, repair, spot, Spot}};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, HashSet}, sync::LazyLock};
@@ -101,8 +101,8 @@ pub fn note_text(all: &[Release]) -> String {
     }
     let total = format!("{} release{} on this one", all.len(), if all.len() == 1 { "" } else { "s" });
     let mut note = if parts.is_empty() { total + "." } else { format!("{total}: {}.", list(&parts)) };
-    let parties = competitions(all);
-    if !parties.is_empty() { note += &format!(" New entries from {}.", list(&parties[..parties.len().min(2)])) }
+    let parties: Vec<String> = competitions(all).into_iter().take(2).map(|p| p.1).collect();
+    if !parties.is_empty() { note += &format!(" New entries from {}.", list(&parties)) }
     let newest = all.iter().map(|r| r.year).max().unwrap_or(0);
     let mags: Vec<String> = all.iter().filter(|r| r.kind == Kind::Discmag && r.year == newest).take(2).map(|r| r.name.clone()).collect();
     if !mags.is_empty() { note += &format!(" {} {} in too.", list(&mags), if mags.len() == 1 { "is" } else { "are" }) }
@@ -139,12 +139,17 @@ pub fn group_versions(all: Vec<Release>) -> Vec<Vec<Release>> {
 }
 
 /// Competitions with enough new entries for their own disc, biggest first.
-pub fn competitions(all: &[Release]) -> Vec<String> {
-    let mut n: HashMap<String, usize> = HashMap::new();
-    for p in all.iter().filter_map(|r| r.party()) { *n.entry(p.name).or_default() += 1 }
-    let mut n: Vec<_> = n.into_iter().filter(|(_, n)| *n >= 5).collect();
-    n.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    n.into_iter().map(|p| p.0).collect()
+/// Each is a year and a name.
+pub fn competitions(all: &[Release]) -> Vec<(i32, String)> {
+    let mut n: HashMap<String, (usize, i32, String)> = HashMap::new();
+    for r in all {
+        let mut own: Vec<Spot> = r.entries.iter().filter(|e| holds_parties(&e.collection)).filter_map(|e| spot(&e.path)).collect();
+        own.dedup_by_key(|s| competition(s.year, s.party));
+        for s in own { n.entry(competition(s.year, s.party)).or_insert_with(|| (0, s.year, repair(s.party))).0 += 1 }
+    }
+    let mut n: Vec<_> = n.into_values().filter(|(n, ..)| *n >= 5).collect();
+    n.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.cmp(&b.2)));
+    n.into_iter().map(|p| (p.1, p.2)).collect()
 }
 
 #[derive(Clone, Debug, Default)]

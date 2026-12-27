@@ -107,7 +107,7 @@ fn cracks_of_one_game_share_a_tile_and_different_games_do_not() {
 fn five_new_entries_make_a_competition_disc() {
     let party = |name: &str, n: u32, from: u32| (0..n).map(|i| entry("CSDB-music-year-party-group", &format!("2026/{name}/C64 Music/0{}. G{i}", i + 1), from + i, "T", "G", 2026)).collect::<Vec<_>>();
     let all = merge([party("Small 2026", 4, 1), party("Big 2026", 5, 50)].concat());
-    assert_eq!(competitions(&all), ["Big 2026"]);
+    assert_eq!(competitions(&all), [(2026, "Big 2026".to_string())]);
 }
 
 #[test]

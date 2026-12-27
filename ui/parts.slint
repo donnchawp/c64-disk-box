@@ -1,14 +1,16 @@
 // Pieces shared by the pages.
 export struct Tile {
-    key: string, name: string, group: string, date: string, reason: string,
+    key: string, name: string, kind: string, group: string, date: string, reason: string,
     place: int, is-new: bool, ai: bool, empty: bool, versions: int, note: string, on-csdb: bool,
     starred: bool, liked: bool, has-image: bool, image: image,
 }
 export struct Row { header: string, tiles: [Tile] }
-// One line of what a search found: a heading, a group or a release.
-export struct Line { header: string, group: string, count: string, liked: bool, kind: string, tile: Tile }
+// One line of a list: a heading, a competition, a way to see more, a group or a release.
+export struct Line { header: string, party: string, title: string, more: string, group: string, count: string, liked: bool, kind: string, tile: Tile }
 export struct Disk { id: string, title: string, subtitle: string, look: int }
-export struct DiskBox { name: string, disks: [Disk] }
+// One that opens has a page instead of disks.
+export struct DiskBox { name: string, opens: bool, disks: [Disk] }
+export struct YearLink { text: string, name: string, id: string }
 
 export global C {
     out property <color> case: #b3a68f;      // breadbin case
@@ -29,6 +31,9 @@ export global Do {
     callback like(group: string);
     callback visit(key: string);
     callback open-group(name: string);
+    callback open-party(id: string);
+    callback star-party(id: string);
+    callback show-more();
     in property <[string]> setups;
 }
 
@@ -136,6 +141,13 @@ export component BarMenu inherits Rectangle {
     }
 }
 
+component Tag inherits Rectangle {
+    in property <string> text;
+    in property <color> paper: C.new;
+    width: n.preferred-width + 12px; height: 20px; border-radius: 3px; background: paper;
+    n := Text { text: root.text; font-size: 12px; font-weight: 700; color: C.ink; }
+}
+
 export component Screen inherits Rectangle {
     in property <Tile> tile;
     background: #000; clip: true; border-radius: 3px;
@@ -148,13 +160,7 @@ export component Screen inherits Rectangle {
         background: #211d30b0;
         Text { text: tile.versions > 1 ? tile.versions + " versions" : "Run in VICE"; color: white; font-size: 16px; font-weight: 700; }
     }
-}
-
-component Tag inherits Rectangle {
-    in property <string> text;
-    in property <color> paper: C.new;
-    width: n.preferred-width + 12px; height: 20px; border-radius: 3px; background: paper;
-    n := Text { text: root.text; font-size: 12px; font-weight: 700; color: C.ink; }
+    if tile.kind != "" || tile.versions > 1: Tag { x: 6px; y: parent.height - self.height - 6px; text: tile.kind + (tile.versions > 1 ? (tile.kind != "" ? ", " : "") + tile.versions + " versions" : ""); paper: #dfe3f5; }
 }
 
 export component TileView inherits Rectangle {
@@ -162,7 +168,6 @@ export component TileView inherits Rectangle {
     width: 192px; height: 194px;
     Screen { x: 0; y: 0; width: 192px; height: 136px; tile: root.tile; }
     if tile.is-new: Tag { x: 6px; y: 6px; text: "New"; }
-    if tile.versions > 1: Tag { x: 6px; y: 110px; text: tile.versions + " versions"; paper: #dfe3f5; }
     if tile.ai: Tag { x: 192px - self.width - 6px; y: 110px; text: "AI"; paper: #d8d4e6; }
     Text { x: 0; y: 142px; width: tile.on-csdb ? 138px : 164px; text: (tile.place > 0 ? tile.place + ". " : "") + tile.name; font-size: 14px; font-weight: 700; color: C.ink; overflow: elide; }
     if tile.versions <= 1: Mark { x: 168px; y: 139px; shape: "★"; on: tile.starred; lit: #c08a00; label: "Favourite " + tile.name; tip: tile.starred ? "Remove from favourites" : "Add to favourites"; clicked => { Do.star(tile.key); } }
@@ -193,6 +198,24 @@ export component GroupLine inherits Rectangle {
         Rectangle { horizontal-stretch: 1; }
         Text { text: "›"; color: C.quiet; font-size: 20px; vertical-alignment: center; }
     }
+}
+
+export component PartyLine inherits Rectangle {
+    in property <Line> line;
+    Strip { label: "Open " + line.title; clicked => { Do.open-party(line.party); } }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px; spacing: 14px;
+        Text { text: line.title; color: C.ink; font-size: 15px; font-weight: 700; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        Text { width: 84px; text: line.count; color: C.ink; font-size: 13px; vertical-alignment: center; horizontal-alignment: right; }
+        Text { width: 170px; text: line.kind; color: C.quiet; font-size: 13px; vertical-alignment: center; overflow: elide; }
+        VerticalLayout { alignment: center; Mark { shape: "★"; on: line.liked; lit: #c08a00; label: "Favourite " + line.title; tip: line.liked ? "Remove from favourites" : "Add to favourites"; clicked => { Do.star-party(line.party); } } }
+        Text { text: "›"; color: C.quiet; font-size: 20px; vertical-alignment: center; }
+    }
+}
+export component MoreLine inherits Rectangle {
+    in property <Line> line;
+    Strip { label: line.more; clicked => { Do.show-more(); } }
+    Text { x: 12px; height: 100%; text: line.more; color: C.blue; font-size: 14px; font-weight: 600; vertical-alignment: center; }
 }
 
 export component ItemLine inherits Rectangle {
@@ -282,12 +305,12 @@ export component BoxView inherits VerticalLayout {
             background: open ? #6b6252 : h.has-hover ? #7d7360 : #756b59;
             Rectangle { x: 0; y: 0; width: 100%; height: 5px; border-radius: 3px; background: #ffffff30; }
             Text { x: 12px; width: parent.width - 40px; text: box.name; color: white; font-size: 14px; font-weight: 600; overflow: elide; }
-            Text { x: parent.width - 24px; text: open ? "▾" : "▸"; color: #ffffffb0; font-size: 14px; }
+            Text { x: parent.width - 24px; text: box.opens ? "›" : open ? "▾" : "▸"; color: #ffffffb0; font-size: 14px; }
             h := TouchArea { mouse-cursor: pointer; clicked => { root.toggle(); } }
         }
         accessible-role: button; accessible-label: box.name; accessible-action-default => { root.toggle(); }
     }
-    if open: Rectangle {
+    if open && !box.opens: Rectangle {
         // Discs overlap as they would in a box, with every label showing.
         height: (box.disks.length - 1) * 60px + 172px;
         for d[i] in box.disks: Floppy {

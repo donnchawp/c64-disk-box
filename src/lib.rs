@@ -14,6 +14,7 @@ pub mod saves;
 pub mod shelf;
 pub mod sides;
 pub mod store;
+pub mod titles;
 pub mod vice;
 pub mod view;
 pub mod worker;

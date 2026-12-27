@@ -1,5 +1,5 @@
 //! Everything slow: watching for updates, making discs and asking CSDb.
-use crate::{capture::{day, read_zip, Captured}, csdb::{remembered, screenshot_name, Csdb, Fetch}, discs::{competitions, make_disc, Disc, Rng, Source}, library::{new_titles, Library, Snapshot, GAMES}, model::{Details, Entry, Release}, party::{entrants, Entrant}, place::{self, Place}, store::{version_number, Store}};
+use crate::{capture::{day, read_zip, Captured}, csdb::{remembered, screenshot_name, Csdb, Event, Fetch}, discs::{competitions, make_disc, Disc, Rng, Source}, library::{new_titles, Library, Snapshot, GAMES}, model::{merge, Details, Entry, Release}, party::{competition, entrants, holds_parties, spot, Entrant}, place::{self, Place}, store::{version_number, Store}};
 use anyhow::{bail, Context, Result};
 use std::{collections::{HashMap, HashSet, VecDeque}, fs, path::PathBuf, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
 
@@ -17,7 +17,7 @@ pub enum News {
     Shelf,
     /// Something new is known about this release.
     Looked(String),
-    Party(String, Vec<(String, Vec<Entrant>)>),
+    Party { year: i32, name: String, compos: Vec<(String, Vec<Entrant>)> },
     Moved { from: Place, to: Result<Place, String> },
     /// Installed collections whose folders have gone. Empty when all is well again.
     Missing(Vec<String>),
@@ -34,10 +34,35 @@ pub enum Ask {
     Another(String),
     /// Releases that have just come on screen; these go first.
     Show(Vec<Release>),
-    Party { version: String, name: String },
+    Party { year: i32, name: String, version: Option<String> },
     Library(Library),
     /// Copies everything to another folder and carries on there.
     Move { home: PathBuf, from: Place, to: Place },
+}
+
+/// A competition, with what the update lists say about it.
+pub struct Party { year: i32, name: String, version: Option<String>, listed: Vec<Release> }
+impl Party {
+    pub fn new(s: &Store, year: i32, name: &str, version: Option<String>) -> Party {
+        let this = competition(year, name);
+        let listed: Vec<Entry> = s.lists().into_iter().filter(|e| holds_parties(&e.collection) && spot(&e.path).is_some_and(|s| competition(s.year, s.party) == this)).collect();
+        Party { year, name: name.into(), version, listed: merge(listed) }
+    }
+    /// Its entries in the library, better named if CSDb's results are known.
+    pub fn entries(&self, library: Option<&Library>, event: Option<&Event>) -> News {
+        News::Party { year: self.year, name: self.name.clone(), compos: library.map(|l| entrants(self.year, &self.name, event, &self.listed, self.version.as_deref(), l)).unwrap_or_default() }
+    }
+}
+
+/// What is left to ask CSDb about the competition that is open.
+struct LookUp {
+    party: Party,
+    /// CSDb's number for it, if known.
+    number: Option<u32>,
+    /// The number was kept by name alone, as older versions did.
+    by_name: bool,
+    /// Releases that were in it, the best to ask about last.
+    releases: Vec<u32>,
 }
 
 pub struct Keeper<F: Fetch> {
@@ -130,7 +155,7 @@ impl<F: Fetch> Keeper<F> {
     /// Notes which competitions get a disc, and says whether that has changed.
     fn find_parties(&self, version: &str) -> bool {
         let found = competitions(&self.store.releases(version));
-        self.store.get::<Vec<String>>("parties", version).unwrap_or_default() != found && self.store.put("parties", version, &found).is_ok()
+        self.store.get::<Vec<(i32, String)>>("competitions", version).unwrap_or_default() != found && self.store.put("competitions", version, &found).is_ok()
     }
 
     /// Makes a disc, or another one from the same update.
@@ -180,29 +205,35 @@ impl<F: Fetch> Keeper<F> {
         }
     }
 
-    fn party(&mut self, version: &str, name: &str) -> Vec<(String, Vec<Entrant>)> {
-        let new: Vec<Release> = self.store.releases(version).into_iter().filter(|r| r.party().is_some_and(|p| p.name == name)).collect();
-        let known: Option<u32> = self.store.get("party", name);
-        let event = known.or_else(|| new.iter().filter_map(|r| r.id).take(3).find_map(|id| self.try_csdb(|c, s| c.release(s, id))?.1))
-            .and_then(|id| self.try_csdb(|c, s| c.event(s, id)));
-        if let Some(e) = &event {
-            let _ = self.store.put("party", name, &e.id);
+    /// Asks CSDb one thing about a competition, and says whether that was the last.
+    fn look_up(&mut self, l: &mut LookUp, tell: &impl Fn(News)) -> bool {
+        if let Some(id) = l.number.take() {
+            let Some(e) = self.try_csdb(|c, s| c.event(s, id)) else { return true };
+            // Two parties in different years may have the same name.
+            let held = e.date.as_deref().and_then(|d| d.get(..4)?.parse::<i32>().ok());
+            if l.by_name && held.is_some_and(|y| y != l.party.year) { l.by_name = false; return false }
+            let _ = self.store.put("party", &competition(l.party.year, &l.party.name), &e.id);
             for x in &e.entries { if let Some(u) = &x.image_url { let _ = self.store.put("picture", &x.id.to_string(), u); } }
+            tell(l.party.entries(self.library.as_ref(), Some(&e)));
+            return true
         }
-        self.library.as_ref().map(|l| entrants(name, event.as_ref(), &new, l)).unwrap_or_default()
+        let Some(id) = l.releases.pop() else { return true };
+        l.number = self.try_csdb(|c, s| c.release(s, id)).and_then(|r| r.1);
+        false
     }
 
     /// Works until the window closes. CSDb is only asked about what is viewed, never the whole update.
     pub fn run(mut self, asks: Receiver<Ask>, tell: impl Fn(News)) {
         let mut show: VecDeque<Release> = VecDeque::new();
         let mut looked: Option<Instant> = None;
+        let mut party: Option<LookUp> = None;
         loop {
             if looked.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
                 self.look(SystemTime::now()).into_iter().for_each(&tell);
                 if looked.is_none() { tell(News::Checked) }
                 looked = Some(Instant::now());
             }
-            match asks.recv_timeout(if show.is_empty() { Duration::from_secs(5) } else { Duration::ZERO }) {
+            match asks.recv_timeout(if show.is_empty() && party.is_none() { Duration::from_secs(5) } else { Duration::ZERO }) {
                 Ok(Ask::Show(r)) => {
                     // Quick, so it doesn't wait its turn behind CSDb.
                     for x in &r { if self.check_files(x) { tell(News::Looked(x.key.clone())) } }
@@ -210,7 +241,17 @@ impl<F: Fetch> Keeper<F> {
                     show.truncate(40)
                 }
                 Ok(Ask::Another(v)) => { let _ = self.make(&v); tell(News::Disc(v)) }
-                Ok(Ask::Party { version, name }) => { let p = self.party(&version, &name); tell(News::Party(name, p)) }
+                Ok(Ask::Party { year, name, version }) => {
+                    let p = Party::new(&self.store, year, &name, version);
+                    tell(p.entries(self.library.as_ref(), None));
+                    // CSDb comes later, and only for the last one opened.
+                    let sure: Option<u32> = self.store.get("party", &competition(year, &name));
+                    let number = sure.or_else(|| self.store.get("party", &name));
+                    // The newest list is the likeliest to be right.
+                    let mut releases: Vec<u32> = p.listed.iter().rev().filter_map(|r| r.id).take(3).collect();
+                    releases.reverse();
+                    party = Some(LookUp { by_name: sure.is_none() && number.is_some(), number, releases, party: p })
+                }
                 Ok(Ask::Library(l)) => { self.library = Some(l); self.recheck = true; looked = None }
                 Ok(Ask::Move { home, from, to }) => {
                     let done = place::copy(&self.store, &from, &to).and_then(|_| self.store.reopen(&to.db())).and_then(|_| place::remember(&home, &to));
@@ -221,7 +262,8 @@ impl<F: Fetch> Keeper<F> {
                     tell(News::Moved { from, to })
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) => if let Some(r) = show.pop_front() { self.show(&r); tell(News::Looked(r.key)) }
+                Err(RecvTimeoutError::Timeout) => if let Some(l) = party.as_mut() { if self.look_up(l, &tell) { party = None } }
+                    else if let Some(r) = show.pop_front() { self.show(&r); tell(News::Looked(r.key)) }
             }
         }
     }

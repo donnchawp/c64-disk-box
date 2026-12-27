@@ -8,7 +8,7 @@ fn store() -> (tempfile::TempDir, Store) {
         s.add(&Captured { version: v.into(), collection: "CSDB-games".into(), seen: seen.into(), entries: vec![] }).unwrap();
         s.put("disc", v, &mixed(&["1", "2"])).unwrap();
     }
-    s.put("parties", "5.1.2", &["Transmission64 2026"]).unwrap();
+    s.put("competitions", "5.1.2", &[(2026, "Transmission64 2026")]).unwrap();
     (d, s)
 }
 fn mixed(keys: &[&str]) -> Disc { Disc { picks: keys.iter().map(|k| Pick { key: k.to_string(), reason: "Wildcard".into() }).collect(), ..Default::default() } }
@@ -41,9 +41,38 @@ fn starred_disc_keeps_its_picks_when_another_is_made() {
 fn starred_releases_share_one_disc_at_the_front() {
     let (_d, s) = store();
     let r = merge(vec![entry("CSDB-games", "Bomb Jack/Shadow", 5, "Bomb Jack", "Shadow", 2026)]).remove(0);
-    star_party(&s, "5.1.2", "Transmission64 2026").unwrap();
+    star_party(&s, 2026, "Transmission64 2026").unwrap();
     assert!(star_release(&s, &r).unwrap());
     assert_eq!(look(&s, "")[0], row("Favourites", &["My favourites", "Transmission64 2026"]));
     assert!(!star_release(&s, &r).unwrap());
     assert_eq!(look(&s, "")[0], row("Favourites", &["Transmission64 2026"]));
+}
+
+#[test]
+fn a_competition_has_one_star_wherever_it_is_opened() {
+    let (_d, s) = store();
+    let from_update = What::Party { year: 2026, name: "Transmission64 2026".into(), version: Some("5.1.2".into()) };
+    // Another folder may spell it differently.
+    let from_library = What::Party { year: 2026, name: "TRANSMISSION64 2026".into(), version: None };
+    assert!(star_party(&s, 2026, "Transmission64 2026").unwrap());
+    assert!(starred(&s, &from_update) && starred(&s, &from_library));
+    assert!(!starred(&s, &What::Party { year: 2025, name: "Transmission64 2026".into(), version: None }));
+    assert!(!star_party(&s, 2026, "TRANSMISSION64 2026").unwrap());
+    assert!(!starred(&s, &from_update));
+}
+
+#[test]
+fn competition_stars_from_older_versions_are_kept() {
+    let (_d, s) = store();
+    s.add(&Captured { version: "5.1.2".into(), collection: "CSDB-demos-year-party-group".into(), seen: "2026-12-26".into(), entries: vec![entry("CSDB-demos-year-party-group", "2021/Transmission64/C64 Demo/01. X", 1, "Dream", "X", 2021)] }).unwrap();
+    let old = |v: &str, n: &str| serde_json::json!({ "what": { "Party": { "version": v, "name": n } }, "title": n, "disc": { "picks": [], "seen": [] } });
+    // The year is in the update's list, or else in the name.
+    for (v, n) in [("5.1.2", "Transmission64"), ("5.0.1", "Zoo 2024")] { s.put("starred disc", &format!("{v}|{n}"), &old(v, n)).unwrap() }
+    // The box of an update's competitions was kept by name alone.
+    s.add(&Captured { version: "5.1.1".into(), collection: "CSDB-demos-year-party-group".into(), seen: "2026-12-04".into(), entries: (1..=6).map(|i| entry("CSDB-demos-year-party-group", &format!("2026/Arok 2026/C64 Demo/0{i}. X"), 10 + i, "Sleep", "X", 2026)).collect() }).unwrap();
+    s.put("parties", "5.1.1", &["Arok 2026"]).unwrap();
+    bring_up_to_date(&s).unwrap();
+    for (year, name) in [(2021, "Transmission64"), (2024, "Zoo 2024")] { assert!(starred(&s, &What::Party { year, name: name.into(), version: None }), "{name}") }
+    assert_eq!(look(&s, "")[0], row("Favourites", &["Transmission64", "Zoo 2024"]));
+    assert!(look(&s, "").iter().any(|b| b.0 == "Competitions 2026" && b.1.contains(&"Arok 2026".to_string())), "{:?}", look(&s, ""));
 }

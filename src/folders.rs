@@ -1,5 +1,5 @@
 //! Works out titles, groups and years from Assembly64's folders. Only ever reads.
-use crate::{library::{shelf_letter, Library, GAMES}, model::Kind};
+use crate::{library::{everything, shelf_letter, Library, GAMES}, model::Kind, party::{holds_parties, repair, without_second_copies}};
 use anyhow::{bail, Result};
 use regex::Regex;
 use std::{collections::HashMap, fs, path::PathBuf, sync::LazyLock};
@@ -16,6 +16,8 @@ pub struct Copy {
     pub year: i32,
     /// What to call it without a title.
     pub label: String,
+    /// The names of its files, for collections that can only be matched by them.
+    pub files: Vec<String>,
 }
 
 /// What each level of folders holds.
@@ -45,6 +47,8 @@ fn levels(collection: &str) -> Option<&'static [Level]> {
 }
 /// Collections whose folders hold many tunes each.
 fn tunes(collection: &str) -> bool { collection.starts_with("HVSC") || ["Assembly64-2sid", "Assembly64-3sid"].contains(&collection) }
+/// Collections that don't say who made a release, so an entry in a competition can only be matched by its files.
+pub fn known_by_files(collection: &str) -> bool { ["CSDB-music", "CSDB-graphics"].contains(&collection) }
 /// Lists of the best releases, which are all in another collection too.
 pub fn is_top(collection: &str) -> bool { collection.contains("-top") }
 
@@ -56,6 +60,7 @@ pub fn read(lib: &Library, collection: &str, stop: &dyn Fn() -> bool) -> Result<
     else if let Some(l) = levels(collection) { r.level(l, &mut vec![])? }
     else { r.any(&mut vec![])? }
     if !r.base.is_dir() { bail!("the folder has gone") }
+    if holds_parties(collection) { r.out = without_second_copies(r.out, |c| &c.path, |_| false, |c| everything(&r.base.join(&c.path)).into_keys().collect()) }
     // Neighbouring ranges can share a title. Those need their whole path to be told apart.
     let mut seen: HashMap<String, usize> = HashMap::new();
     for c in &r.out { *seen.entry(short(collection, &c.path)).or_default() += 1 }
@@ -104,13 +109,14 @@ impl Reader<'_> {
         let year = last(Year).and_then(|y| y.parse().ok()).unwrap_or(0);
         let title = last(Title).map(|t| if top { unplaced(t).1 } else { t }.to_string());
         let (place, entrant) = last(Entry).map(unplaced).unwrap_or_default();
-        let group = last(Group).or(last(Entry).map(|_| entrant)).filter(|g| *g != "___MISC___").map(String::from);
-        let label = match (last(Party), last(Compo)) {
+        let group = last(Group).map(String::from).or(last(Entry).map(|_| repair(entrant))).filter(|g| *g != "___MISC___");
+        let label = match (last(Party).map(repair), last(Compo)) {
             (Some(p), Some(c)) if place > 0 => format!("{p}, {c}, {}", nth(place)),
             (Some(p), Some(c)) => format!("{p}, {c}"),
             _ => Kind::of_collection(self.collection).label().to_string(),
         };
-        self.out.push(Copy { path: at.join("/"), title, group, year, label })
+        let files = if known_by_files(self.collection) { everything(&at.iter().fold(self.base.clone(), |p, n| p.join(n))).into_keys().collect() } else { vec![] };
+        self.out.push(Copy { path: at.join("/"), title, group, year, label, files })
     }
 
     fn tunes(&mut self, at: &mut Vec<String>) -> Result<()> {
@@ -124,7 +130,7 @@ impl Reader<'_> {
             let above = &at[..at.len() - usize::from(own)];
             let composer = above.iter().skip(1).rfind(|d| !d.eq_ignore_ascii_case("worktunes")).filter(|_| self.collection == "HVSC-musicians");
             let path = at.iter().chain([f]).cloned().collect::<Vec<_>>().join("/");
-            self.out.push(Copy { path, title: Some(title.replace('_', " ")), group: composer.map(|c| c.replace('_', " ")), year: 0, label: "Music".into() })
+            self.out.push(Copy { path, title: Some(title.replace('_', " ")), group: composer.map(|c| c.replace('_', " ")), year: 0, label: "Music".into(), files: vec![] })
         }
         for d in dirs { at.push(d); self.tunes(at)?; at.pop(); }
         Ok(())
@@ -134,7 +140,7 @@ impl Reader<'_> {
     fn any(&mut self, at: &mut Vec<String>) -> Result<()> {
         let (dirs, files) = self.list(at)?;
         if let (false, Some(name)) = (files.is_empty(), at.last()) {
-            self.out.push(Copy { path: at.join("/"), title: Some(name.clone()), group: None, year: 0, label: String::new() });
+            self.out.push(Copy { path: at.join("/"), title: Some(name.clone()), group: None, year: 0, label: String::new(), files: vec![] });
             return Ok(())
         }
         if at.len() < 6 { for d in dirs { at.push(d); self.any(at)?; at.pop(); } }

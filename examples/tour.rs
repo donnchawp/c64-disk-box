@@ -111,6 +111,37 @@ fn main() -> Result<()> {
             w.invoke_close_vice();
         }
         find("");
+        w.invoke_open_competitions();
+        for _ in 0..1200 { if w.get_year_lines().row_count() > 0 && w.get_year_summary().ends_with("competitions") { break } wait(250).await }
+        println!("competitions: {}, older {}", w.get_year_summary(), w.get_older());
+        shot(&tour, &out, "A-year");
+        let open = |t: &str| { if let Some(l) = w.get_year_lines().iter().find(|l| l.title == t) { w.global::<Do>().invoke_open_party(l.party) } };
+        open("X2026");
+        wait(1500).await;
+        shot(&tour, &out, "A-x2026-early");
+        // One of each while titles are still being looked for.
+        let tiles = || w.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).collect::<Vec<_>>();
+        for n in [0, 45, 70] {
+            let Some(t) = tiles().into_iter().nth(n) else { continue };
+            let started = std::time::Instant::now();
+            w.global::<Do>().invoke_run(t.key.clone());
+            println!("run {} by {}: took {:.1?}, playing {}, says {:?}", t.name, t.group, started.elapsed(), w.get_playing(), w.get_status());
+            wait(4000).await;
+            println!("   still running: {}", w.get_playing());
+            w.invoke_close_vice();
+        }
+        wait(5000).await;
+        println!("X2026: {}; {} of {} tiles have a title", w.get_summary(), tiles().iter().filter(|t| t.name != t.group).count(), tiles().len());
+        shot(&tour, &out, "A-x2026");
+        w.invoke_back();
+        w.invoke_set_year(1996);
+        wait(1000).await;
+        w.global::<Do>().invoke_show_more();
+        shot(&tour, &out, "A-1996");
+        find("syntax");
+        wait(1500).await;
+        shot(&tour, &out, "A-search");
+        find("");
         println!("cleared: {:?}", w.get_page());
         println!("done");
         let _ = slint::quit_event_loop();

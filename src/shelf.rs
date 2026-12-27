@@ -1,11 +1,17 @@
 //! The boxes of discs, and what has been starred.
-use crate::{discs::Disc, model::Release, store::Store};
+use crate::{discs::{competitions, Disc}, model::Release, party::{competition, spot}, store::Store};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 /// Which disc to open.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum What { Mixed(String), Party { version: String, name: String }, Kept(String), Favourites }
+pub enum What {
+    Mixed(String),
+    /// `version` is the update whose entries are new, if it was opened from one.
+    Party { #[serde(default)] year: i32, name: String, #[serde(default)] version: Option<String> },
+    Kept(String),
+    Favourites,
+}
 
 /// A starred disc, exactly as it was.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -40,8 +46,8 @@ pub fn boxes(s: &Store, search: &str) -> Vec<DiskBox> {
         if s.get::<Disc>("disc", &version).is_some() {
             put(format!("Mixed disks {year}"), Disk { title: pretty(&seen), subtitle: "Mixed disk".into(), what: What::Mixed(version.clone()) });
         }
-        for name in s.get::<Vec<String>>("parties", &version).unwrap_or_default() {
-            put(format!("Competitions {year}"), Disk { title: name.clone(), subtitle: format!("Update of {}", pretty(&seen)), what: What::Party { version: version.clone(), name } });
+        for (of, name) in s.get::<Vec<(i32, String)>>("competitions", &version).unwrap_or_default() {
+            put(format!("Competitions {year}"), Disk { title: name.clone(), subtitle: format!("Update of {}", pretty(&seen)), what: What::Party { year: of, name, version: Some(version.clone()) } });
         }
     }
     let wanted = search.trim().to_lowercase();
@@ -53,7 +59,26 @@ pub fn boxes(s: &Store, search: &str) -> Vec<DiskBox> {
 fn mixed_key(version: &str, d: &Disc) -> String {
     format!("{version}|{}", d.picks.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join(","))
 }
-fn party_key(version: &str, name: &str) -> String { format!("{version}|{name}") }
+
+/// Competitions used to go by their name and the update they came in. Now it is their name and year.
+pub fn bring_up_to_date(s: &Store) -> Result<()> {
+    for (version, _) in s.versions() {
+        if s.has("parties", &version) && !s.has("competitions", &version) { s.put("competitions", &version, &competitions(&s.releases(&version)))? }
+    }
+    let old: Vec<(String, Kept)> = s.all::<Kept>(DISCS).into_iter().filter(|(_, k)| matches!(k.what, What::Party { year: 0, .. })).collect();
+    if old.is_empty() { return Ok(()) }
+    let lists = s.lists();
+    for (key, k) in old {
+        let What::Party { name, .. } = &k.what else { continue };
+        let listed = lists.iter().rev().filter(|e| e.collection.contains("party")).filter_map(|e| spot(&e.path)).find(|p| competition(0, p.party) == competition(0, name)).map(|p| p.year);
+        let named = || name.as_bytes().windows(4).filter_map(|w| std::str::from_utf8(w).ok()?.parse::<i32>().ok()).find(|y| (1980..2100).contains(y));
+        let Some(year) = listed.or_else(named) else { continue };
+        let new = competition(year, name);
+        if !s.has(DISCS, &new) { s.put(DISCS, &new, &Kept { what: What::Party { year, name: name.clone(), version: None }, ..k.clone() })? }
+        s.remove(DISCS, &key)?;
+    }
+    Ok(())
+}
 
 /// Follows releases that are now known by another key, usually because CSDb's number for them has turned up.
 /// Gives the old and new keys of those that had anything to move.
@@ -68,12 +93,12 @@ pub fn follow(s: &Store, new_key: &dyn Fn(&str) -> Option<String>) -> Result<Vec
         s.remove(RELEASES, &old)?;
         moved.push((old, new));
     }
-    // A disk that VICE has now must be saved where the next run will look, unless there are already saves in both places.
+    // A disk that VICE has now must be saved where the next run will look. If there is a save there already, it started without it and must not replace it.
     for (copy, mut out) in s.all::<serde_json::Value>("disk in use") {
         let Some((key, file)) = out["key"].as_str().and_then(|k| k.split_once('\n')).map(|(k, f)| (k.to_string(), f.to_string())) else { continue };
         let Some(new) = new_key(&key) else { continue };
-        let (was, now) = (format!("{key}\n{file}"), format!("{new}\n{file}"));
-        if s.has("saved disk", &was) && s.has("saved disk", &now) { continue }
+        let now = format!("{new}\n{file}");
+        if s.has("saved disk", &now) { continue }
         out["key"] = now.into();
         s.put("disk in use", &copy, &out)?;
         moved.push((key, new));
@@ -107,9 +132,9 @@ pub fn star_mixed(s: &Store, version: &str) -> Result<bool> {
     let seen = s.versions().into_iter().find(|v| v.0 == version).map(|v| v.1).unwrap_or_default();
     toggle(s, DISCS, &mixed_key(version, &disc), &Kept { what: What::Mixed(version.into()), title: pretty(&seen), disc })
 }
-pub fn star_party(s: &Store, version: &str, name: &str) -> Result<bool> {
-    let what = What::Party { version: version.into(), name: name.into() };
-    toggle(s, DISCS, &party_key(version, name), &Kept { what, title: name.into(), disc: Disc::default() })
+pub fn star_party(s: &Store, year: i32, name: &str) -> Result<bool> {
+    let what = What::Party { year, name: name.into(), version: None };
+    toggle(s, DISCS, &competition(year, name), &Kept { what, title: name.into(), disc: Disc::default() })
 }
 pub fn star_release(s: &Store, r: &Release) -> Result<bool> { toggle(s, RELEASES, &r.key, r) }
 
@@ -117,7 +142,7 @@ pub fn star_release(s: &Store, r: &Release) -> Result<bool> { toggle(s, RELEASES
 pub fn starred(s: &Store, what: &What) -> bool {
     match what {
         What::Mixed(v) => s.get::<Disc>("disc", v).is_some_and(|d| s.has(DISCS, &mixed_key(v, &d))),
-        What::Party { version, name } => s.has(DISCS, &party_key(version, name)),
+        What::Party { year, name, .. } => s.has(DISCS, &competition(*year, name)),
         What::Kept(key) => s.has(DISCS, key),
         What::Favourites => false,
     }

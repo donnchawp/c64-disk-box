@@ -1,7 +1,7 @@
 use super::entry;
 use crate::{folders::Copy, index::*, model::{Entry, Kind}};
 
-fn copy(path: &str, title: &str, group: &str) -> Copy { Copy { path: path.into(), title: Some(title.into()), group: Some(group.to_string()).filter(|g| !g.is_empty()), year: 0, label: String::new() } }
+fn copy(path: &str, title: &str, group: &str) -> Copy { Copy { path: path.into(), title: Some(title.into()), group: Some(group.to_string()).filter(|g| !g.is_empty()), year: 0, label: String::new(), files: vec![] } }
 fn index(all: &[(&str, &[(&str, &str)])], lists: &[Entry]) -> (tempfile::TempDir, Index) {
     let d = tempfile::tempdir().unwrap();
     let i = Index::open(&d.path().join("library.db")).unwrap();
@@ -176,4 +176,42 @@ fn an_index_that_is_only_busy_is_not_thrown_away() {
     let _ = Index::open(&file);
     other.execute_batch("ROLLBACK").unwrap();
     assert!(i.count() > 0 && Index::look_at(&file).unwrap().count() > 0);
+}
+
+/// An index of competitions: collection, then "year/name/category/place. group".
+fn competitions(all: &[(&str, &[&str])]) -> (tempfile::TempDir, Index) {
+    let d = tempfile::tempdir().unwrap();
+    let i = Index::open(&d.path().join("library.db")).unwrap();
+    for (c, paths) in all {
+        let copies: Vec<Copy> = paths.iter().map(|p| Copy { title: None, label: "A competition".into(), ..copy(p, "", p.rsplit(". ").next().unwrap()) }).collect();
+        i.replace(&format!("CSDB-{c}-year-party-group"), "1", &copies).unwrap();
+    }
+    i.combine(&[]).unwrap();
+    (d, i)
+}
+fn names(f: &Found) -> Vec<(i32, &str, usize)> { f.competitions.iter().map(|c| (c.year, c.name.as_str(), c.entries)).collect() }
+
+#[test]
+fn a_competition_in_several_folders_is_listed_once_in_its_own_year() {
+    let (_d, i) = competitions(&[
+        ("demos", &["2013/Zoo 2013/C64 Demo/01. A", "2013/Zoo 2013/C64 Demo/02. B", "1991/Meeting/C64 Demo/A", "1992/Meeting/C64 Demo/A", "2013/Big 2013/C64 Demo/A", "2013/Big 2013/C64 Demo/B", "2013/Big 2013/C64 Demo/C", "2013/Big 2013/C64 Demo/D"]),
+        ("graphics", &["2013/ZOO 2013/C64 Graphics/01. C"]),
+    ]);
+    let year = |y| i.look(&Query::Year(y)).unwrap();
+    assert_eq!(names(&year(2013)), [(2013, "Big 2013", 4), (2013, "Zoo 2013", 3)]);
+    assert_eq!(year(2013).competitions[1].kinds, [Kind::Demo, Kind::Graphics]);
+    assert_eq!((names(&year(1991)), names(&year(1992))), (vec![(1991, "Meeting", 1)], vec![(1992, "Meeting", 1)]));
+    // It opens on the newest, and only offers years that have any.
+    assert_eq!((year(0).competitions, year(0).years), (year(2013).competitions, vec![2013, 1992, 1991]));
+}
+
+#[test]
+fn competitions_are_found_by_name_and_year_and_know_their_other_years() {
+    let (_d, i) = competitions(&[("demos", &["2019/Syntax 2019/C64 Demo/01. A", "2021/Syntax 2021/C64 Demo/01. A", "2021/Transmission64/C64 Demo/01. A", "2023/Transmission64 2023/C64 Demo/01. A", "1996/X96/C64 Demo/01. A", "2026/X2026/C64 Demo/01. A", "2020/BCC Party #14/C64 Demo/01. A", "2021/BCC Party #15/C64 Demo/01. A", "1998/No Syntax/C64 Demo/01. A"])]);
+    let found = |t: &str| names(&search(&i, t)).into_iter().map(|c| c.1.to_string()).collect::<Vec<_>>();
+    assert_eq!(found("syntax"), ["Syntax 2021", "Syntax 2019", "No Syntax"]);
+    assert_eq!(found("syntax 2019"), ["Syntax 2019"]);
+    assert_eq!(found("transmission64 2021"), ["Transmission64"]);
+    let others = |year, name: &str| names(&i.look(&Query::Series { year, name: name.into() }).unwrap()).into_iter().map(|c| c.0).collect::<Vec<_>>();
+    assert_eq!((others(2026, "X2026"), others(2021, "Transmission64"), others(2020, "BCC Party #14"), others(1998, "No Syntax")), (vec![1996], vec![2023], vec![2021], vec![]));
 }

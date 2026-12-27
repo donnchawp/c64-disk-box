@@ -157,7 +157,7 @@ fn a_competition_that_arrives_after_the_disc_still_gets_its_own() {
     z.write_all(format!("[{}]", rows.join(",")).as_bytes()).unwrap();
     z.finish().unwrap();
     assert!(k.look(later(4)).contains(&News::Shelf));
-    assert_eq!(k.store.get::<Vec<String>>("parties", "5.1.2").unwrap(), ["Big Party 2026"]);
+    assert_eq!(k.store.get::<Vec<(i32, String)>>("competitions", "5.1.2").unwrap(), [(2026, "Big Party 2026".to_string())]);
     assert_eq!(disc(&k, "5.1.2"), before);
 }
 
@@ -218,4 +218,48 @@ fn a_hidden_warning_returns_only_if_the_folder_goes_again() {
     w.keeper().look(later(5));
     fs::remove_dir_all(w.at("lib/Demos")).unwrap();
     assert_eq!(missing(w.keeper().look(later(6))), gone);
+}
+
+/// Runs the keeper on these questions, and gives each competition's news with how often CSDb had been asked by then.
+fn competitions_of(k: Keeper<Counted>, asked: Counted, asks: &[(i32, &str)]) -> Vec<(String, usize)> {
+    let (ask, asks_in) = std::sync::mpsc::channel();
+    let (tell, news) = std::sync::mpsc::channel();
+    for (year, name) in asks { ask.send(Ask::Party { year: *year, name: name.to_string(), version: None }).unwrap() }
+    let t = std::thread::spawn(move || k.run(asks_in, move |n| { let _ = tell.send((n, *asked.0.lock().unwrap())); }));
+    let all = std::iter::from_fn(|| news.recv_timeout(Duration::from_millis(400)).ok()).filter_map(|(n, c)| match n { News::Party { name, .. } => Some((name, c)), _ => None }).collect();
+    drop(ask);
+    t.join().unwrap();
+    all
+}
+
+#[test]
+fn csdb_is_only_asked_about_the_last_competition_opened() {
+    let w = World::new();
+    let (asked, k) = (Counted::default(), w.keeper());
+    crate::csdb::set_contact(&k.store, "me@example.org").unwrap();
+    let c = "CSDB-music-year-party-group";
+    let all = ["Zoo 2026", "Arok 2026"].iter().enumerate().map(|(i, p)| entry(c, &format!("2026/{p}/C64 Music/01. G"), 100 + i as u32, "T", "G", 2026)).collect();
+    k.store.add(&crate::capture::Captured { version: "5.1.1".into(), collection: c.into(), seen: "2026-01-01".into(), entries: all }).unwrap();
+    let k = Keeper::new(k.store, k.library, Csdb::new(asked.clone(), Duration::ZERO), k.updates, k.pictures);
+    // Both are answered first. Only then is CSDb asked, about one release of the second.
+    assert_eq!(competitions_of(k, asked.clone(), &[(2026, "Zoo 2026"), (2026, "Arok 2026")]), [("Zoo 2026".to_string(), 0), ("Arok 2026".to_string(), 0)]);
+    assert_eq!(*asked.0.lock().unwrap(), 1);
+}
+
+#[test]
+fn a_number_kept_by_name_alone_is_only_used_for_the_right_year() {
+    let w = World::new();
+    let k = w.keeper();
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+    let e = crate::csdb::Event { id: 77, name: "Meeting".into(), date: Some("1996-11-02".into()), entries: vec![] };
+    k.store.put("event", "77", &serde_json::json!({ "asked": now, "value": e })).unwrap();
+    k.store.put("party", "Meeting", &77).unwrap();
+    let k = Keeper::new(k.store, k.library, Csdb::new(Counted::default(), Duration::ZERO), k.updates, k.pictures);
+    // The last one asked about is the one looked up, so each has its own turn.
+    competitions_of(k, Counted::default(), &[(1997, "Meeting")]);
+    let k = w.keeper();
+    assert_eq!(k.store.get::<u32>("party", "1997|meeting"), None);
+    let k = Keeper::new(k.store, k.library, Csdb::new(Counted::default(), Duration::ZERO), k.updates, k.pictures);
+    competitions_of(k, Counted::default(), &[(1996, "Meeting")]);
+    assert_eq!(w.keeper().store.get::<u32>("party", "1996|meeting"), Some(77));
 }

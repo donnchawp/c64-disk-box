@@ -1,5 +1,5 @@
 //! A searchable list of everything in the library. It can always be made again, so it has its own file.
-use crate::{discs::title_key, folders::{is_top, short, Copy}, model::{Entry, Kind, Release}, store::version_number};
+use crate::{discs::title_key, folders::{is_top, short, Copy}, model::{Entry, Kind, Release}, party::{competition, repair, series, spot}, store::version_number, titles::sources};
 use anyhow::{Context, Result};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OpenFlags, OptionalExtension};
 use std::{collections::{HashMap, HashSet}, fs, path::Path, time::Duration};
@@ -8,7 +8,7 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 pub struct Index(Connection);
 
 /// Change this when what is stored changes, and the index will be made again.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 /// Items shown at once.
 pub const MOST: usize = 200;
 /// Groups shown above them.
@@ -21,6 +21,10 @@ pub enum Query {
     Group { name: String, kind: Option<Kind> },
     /// Every version of a game.
     Versions(String),
+    /// One year's competitions, or the newest year's for 0.
+    Year(i32),
+    /// The other years of a competition.
+    Series { year: i32, name: String },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -30,8 +34,11 @@ pub struct Group { pub name: String, pub releases: usize }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item { pub release: Release, pub versions: usize, /** For finding the other versions. */ pub family: String }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Competition { pub year: i32, pub name: String, pub entries: usize, pub kinds: Vec<Kind> }
+
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Found { pub groups: Vec<Group>, pub all_groups: usize, pub items: Vec<Item>, pub all_items: usize, /** Nothing much matched, so these are guesses. */ pub close: Vec<Item>, pub close_groups: Vec<Group> }
+pub struct Found { pub competitions: Vec<Competition>, /** Those with any competitions, newest first. */ pub years: Vec<i32>, pub groups: Vec<Group>, pub all_groups: usize, pub items: Vec<Item>, pub all_items: usize, /** Nothing much matched, so these are guesses. */ pub close: Vec<Item>, pub close_groups: Vec<Group> }
 
 /// Simplifies a name for comparing. "+2D" survives, because it tells one crack from another.
 pub fn plain(name: &str) -> String {
@@ -89,6 +96,11 @@ impl Index {
             CREATE TABLE IF NOT EXISTS credits(plain TEXT, release INTEGER, name TEXT, PRIMARY KEY(plain, release)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS keys(collection TEXT, short TEXT, key TEXT, PRIMARY KEY(collection, short)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS renamed(old TEXT PRIMARY KEY, new TEXT);
+            CREATE INDEX IF NOT EXISTS by_key ON releases(key);
+            CREATE INDEX IF NOT EXISTS copies_by ON copies(collection, plain_grp);
+            CREATE TABLE IF NOT EXISTS files(collection TEXT, name TEXT, path TEXT, PRIMARY KEY(collection, name, path)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS competitions(year INTEGER, name TEXT, plain TEXT, series TEXT, entries INTEGER, kinds TEXT);
+            CREATE TABLE IF NOT EXISTS titles(collection TEXT, path TEXT, source TEXT, at TEXT, PRIMARY KEY(collection, path)) WITHOUT ROWID;
             CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(t, content='', tokenize='trigram');
             PRAGMA user_version={FORMAT};
             COMMIT;"))?;
@@ -114,9 +126,11 @@ impl Index {
     /// Replaces everything from one collection. Searches don't change until `combine`.
     pub fn replace(&self, collection: &str, mark: &str, copies: &[Copy]) -> Result<()> {
         let t = self.0.unchecked_transaction()?;
-        t.execute("DELETE FROM copies WHERE collection = ?", [collection])?;
+        empty(&t, collection)?;
         {
             let kind = Kind::of_collection(collection);
+            let mut name = t.prepare("INSERT OR IGNORE INTO files VALUES(?, ?, ?)")?;
+            for c in copies { for f in &c.files { name.execute([collection, f, &c.path])?; } }
             let mut q = t.prepare("INSERT INTO copies VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")?;
             for c in copies {
                 let name = c.title.as_deref().unwrap_or(&c.label);
@@ -128,7 +142,7 @@ impl Index {
     }
     pub fn forget(&self, collection: &str) -> Result<()> {
         let t = self.0.unchecked_transaction()?;
-        t.execute("DELETE FROM copies WHERE collection = ?", [collection])?;
+        empty(&t, collection)?;
         t.execute("DELETE FROM sources WHERE collection = ?", [collection])?;
         Ok(t.commit()?)
     }
@@ -165,8 +179,10 @@ impl Index {
             drop(q);
             t.commit()?;
         }
-        let t = self.0.unchecked_transaction()?;
+        // Titles may be written meanwhile. This waits for them, which it couldn't once it had read something.
+        let t = rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)?;
         t.execute_batch(COMBINE)?;
+        list_competitions(&t)?;
         t.commit()?;
         self.0.execute_batch("DROP TABLE temp.lists; PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
@@ -184,6 +200,16 @@ impl Index {
             Query::Group { name, kind } => {
                 let (items, all_items) = self.items("r.rowid IN (SELECT release FROM credits WHERE plain = ?1)", vec![plain_or(name).into()], "0", *kind, usize::MAX, false)?;
                 Ok(Found { items, all_items, ..Default::default() })
+            }
+            Query::Year(year) => {
+                let years = self.0.prepare("SELECT DISTINCT year FROM competitions ORDER BY year DESC")?.query_map([], |r| r.get(0))?.flatten().collect::<Vec<i32>>();
+                let year = if *year == 0 { years.first().copied().unwrap_or(0) } else { *year };
+                Ok(Found { competitions: self.competitions("year = ? ORDER BY entries DESC, plain", [year])?, years, ..Default::default() })
+            }
+            Query::Series { year, name } => {
+                let mut competitions = self.competitions("series = ? ORDER BY year DESC, entries DESC", [series(name)])?;
+                competitions.retain(|c| competition(c.year, &c.name) != competition(*year, name));
+                Ok(Found { competitions, ..Default::default() })
             }
             Query::Versions(family) => {
                 let (items, all_items) = self.items("r.family = ?1", vec![family.clone().into()], "0", None, usize::MAX, false)?;
@@ -214,26 +240,64 @@ impl Index {
         wanted.push(format!("({})", named.join(" OR ")));
         let rank = format!("CASE WHEN plain = ?1 THEN 0 WHEN substr(plain, 1, length(?1) + 1) = ?1 || ' ' THEN 1 WHEN substr(plain, 1, length(?1)) = ?1 THEN 2 WHEN {} THEN 3 ELSE 4 END", named.join(" AND "));
         let (items, all_items) = self.items(&wanted.join(" AND "), with, &rank, kind, MOST, true)?;
-        let mut found = Found { groups, all_groups, items, all_items, ..Default::default() };
-        if all_items + all_groups == 0 && text.chars().count() >= 4 { self.guess(text, kind, &mut found)? }
+        let competitions = self.named(text, &words)?;
+        let mut found = Found { competitions, groups, all_groups, items, all_items, ..Default::default() };
+        if all_items + all_groups + found.competitions.len() == 0 && text.chars().count() >= 4 { self.guess(text, kind, &mut found)? }
         Ok(found)
+    }
+
+    fn competitions(&self, wanted: &str, with: impl rusqlite::Params) -> Result<Vec<Competition>> {
+        let mut q = self.0.prepare_cached(&format!("SELECT year, name, entries, kinds FROM competitions WHERE {wanted}"))?;
+        let all = q.query_map(with, |r| Ok(Competition { year: r.get(0)?, name: r.get(1)?, entries: r.get::<_, i64>(2)? as usize, kinds: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default() }))?.flatten().collect();
+        Ok(all)
+    }
+    /// Competitions with these words in their name or year, best first, then newest.
+    fn named(&self, text: &str, words: &[&str]) -> Result<Vec<Competition>> {
+        let mut all: Vec<(u8, Competition)> = self.competitions("1 ORDER BY year DESC, entries DESC, plain", [])?.into_iter().filter_map(|c| {
+            let p = format!("{} {}", plain(&c.name), c.year);
+            Some((fits(text, words, &p)?, c))
+        }).collect();
+        all.sort_by_key(|a| a.0);
+        Ok(all.into_iter().map(|a| a.1).collect())
+    }
+
+    // Titles for competition entries
+
+    /// The release that a folder belongs to.
+    pub fn release_at(&self, collection: &str, path: &str) -> Option<Release> {
+        self.0.query_row("SELECT r.key, r.kind, r.name, r.grp, r.year, r.id, r.places, 1, r.family FROM keys k JOIN releases r ON r.key = k.key WHERE k.collection = ? AND k.short = ?", [collection, &short(collection, path)], |r| Ok(item(r).ok())).optional().ok()??.map(|i| i.release)
+    }
+    /// Folders in a collection with this group's releases, and their titles.
+    pub fn by_group(&self, collection: &str, group: &str, year: Option<i32>) -> Result<Vec<(String, String)>> {
+        let mut q = self.0.prepare_cached("SELECT path, name FROM copies WHERE collection = ?1 AND plain_grp = ?2 AND titled AND (?3 IS NULL OR year = ?3) ORDER BY path")?;
+        let all = q.query_map(params![collection, plain_or(group), year], |r| Ok((r.get(0)?, r.get(1)?)))?.flatten().collect();
+        Ok(all)
+    }
+    /// Folders in a collection with all of these files, and their titles.
+    pub fn by_files(&self, collection: &str, names: &[&String]) -> Result<Vec<(String, String)>> {
+        let with: Vec<&str> = std::iter::once(collection).chain(names.iter().map(|n| n.as_str())).collect();
+        let marks = vec!["?"; names.len()].join(", ");
+        let mut q = self.0.prepare(&format!("SELECT c.path, c.name FROM (SELECT path FROM files WHERE collection = ?1 AND name IN ({marks}) GROUP BY path HAVING count(*) = {}) f JOIN copies c ON c.collection = ?1 AND c.path = f.path ORDER BY c.path", names.len()))?;
+        let all = q.query_map(params_from_iter(with), |r| Ok((r.get(0)?, r.get(1)?)))?.flatten().collect();
+        Ok(all)
+    }
+    /// What was worked out for an entry before: where its title is, or that there is none to be found.
+    pub fn title(&self, collection: &str, path: &str) -> Option<Option<(String, String)>> {
+        self.0.query_row("SELECT source, at FROM titles WHERE collection = ? AND path = ?", [collection, path], |r| Ok(r.get::<_, Option<String>>(0)?.zip(r.get(1)?))).optional().ok()?
+    }
+    /// Remembers it until one of the collections is read again, unless that has happened since `marks`.
+    pub fn set_title(&self, collection: &str, path: &str, at: Option<&(String, String)>, marks: &HashMap<String, String>) -> Result<()> {
+        let t = rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)?;
+        if self.marks() != *marks { return Ok(()) }
+        t.execute("INSERT OR REPLACE INTO titles VALUES(?, ?, ?, ?)", params![collection, path, at.map(|a| &a.0), at.map(|a| &a.1)])?;
+        Ok(t.commit()?)
     }
 
     fn groups(&self, text: &str, words: &[&str]) -> Result<(Vec<Group>, usize)> {
         let has: Vec<String> = (1..=words.len()).map(|n| format!("instr(plain, ?{n})")).collect();
         let mut q = self.0.prepare_cached(&format!("SELECT plain, name, n FROM groups WHERE {}", has.join(" AND ")))?;
         let rows = q.query_map(params_from_iter(words), |r| Ok((r.get::<_, String>(0)?, Group { name: r.get(1)?, releases: r.get::<_, i64>(2)? as usize })))?;
-        let mut sorted: Vec<&str> = words.to_vec();
-        sorted.sort();
-        let mut all: Vec<(u8, usize, Group)> = rows.flatten().filter_map(|(p, g)| {
-            let mut own: Vec<&str> = p.split(' ').collect();
-            own.sort();
-            // Composers are filed by surname, so the order of words doesn't matter.
-            let rank = if own == sorted { 0 } else if p.starts_with(text) { 1 } else if words.iter().all(|w| p.split(' ').any(|o| o.starts_with(w))) { 2 } else { 3 };
-            // Two letters in the middle of a name would match nearly everything.
-            if rank == 3 && words.iter().all(|w| w.chars().count() < 3) { return None }
-            Some((rank, usize::MAX - g.releases, g))
-        }).collect();
+        let mut all: Vec<(u8, usize, Group)> = rows.flatten().filter_map(|(p, g)| Some((fits(text, words, &p)?, usize::MAX - g.releases, g))).collect();
         all.sort_by(|a, b| (a.0, a.1, &a.2.name).cmp(&(b.0, b.1, &b.2.name)));
         let n = all.len();
         Ok((all.into_iter().take(MOST_GROUPS).map(|a| a.2).collect(), n))
@@ -282,6 +346,52 @@ impl Index {
         found.close_groups = close.into_iter().take(MOST_GROUPS).map(|c| c.2).collect();
         Ok(())
     }
+}
+
+/// How well a name fits what was typed, where 0 is best.
+fn fits(text: &str, words: &[&str], name: &str) -> Option<u8> {
+    if !words.iter().all(|w| name.contains(w)) { return None }
+    let (mut own, mut sorted): (Vec<&str>, Vec<&str>) = (name.split(' ').collect(), words.to_vec());
+    own.sort();
+    sorted.sort();
+    // Composers are filed by surname, so the order of words doesn't matter.
+    let rank = if own == sorted { 0 } else if name.starts_with(text) { 1 } else if words.iter().all(|w| name.split(' ').any(|o| o.starts_with(w))) { 2 } else { 3 };
+    // Two letters in the middle of a name would match nearly everything.
+    (rank < 3 || words.iter().any(|w| w.chars().count() >= 3)).then_some(rank)
+}
+
+/// Clears out a collection, and every title it had a part in.
+fn empty(t: &Connection, collection: &str) -> Result<()> {
+    t.execute("DELETE FROM copies WHERE collection = ?", [collection])?;
+    t.execute("DELETE FROM files WHERE collection = ?", [collection])?;
+    let mut q = t.prepare("SELECT DISTINCT collection FROM titles")?;
+    let all: Vec<String> = q.query_map([], |r| r.get(0))?.flatten().collect();
+    for c in all.iter().filter(|c| *c == collection || sources(c).contains(&collection)) { t.execute("DELETE FROM titles WHERE collection = ?", [c])?; }
+    Ok(())
+}
+
+/// Puts the folders of each competition together and counts its entries.
+fn list_competitions(t: &Connection) -> Result<()> {
+    struct One { year: i32, names: HashMap<String, usize>, kinds: Vec<Kind> }
+    let mut all: HashMap<String, One> = HashMap::new();
+    let mut q = t.prepare("SELECT collection, path FROM copies WHERE collection LIKE '%-year-party-group'")?;
+    for (collection, path) in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.flatten() {
+        let Some(s) = spot(&path) else { continue };
+        let one = all.entry(competition(s.year, s.party)).or_insert_with(|| One { year: s.year, names: HashMap::new(), kinds: vec![] });
+        *one.names.entry(repair(s.party)).or_default() += 1;
+        let kind = Kind::of_collection(&collection);
+        if !one.kinds.contains(&kind) { one.kinds.push(kind) }
+    }
+    t.execute("DELETE FROM competitions", [])?;
+    let mut put = t.prepare("INSERT INTO competitions VALUES(?, ?, ?, ?, ?, ?)")?;
+    for mut one in all.into_values() {
+        one.kinds.sort();
+        let entries: usize = one.names.values().sum();
+        // Folders may disagree about capitals, so go with most entries.
+        let Some(name) = one.names.into_iter().max_by(|a, b| (a.1, &b.0).cmp(&(b.1, &a.0))).map(|n| n.0) else { continue };
+        put.execute(params![one.year, name, plain_or(&name), series(&name), entries as i64, serde_json::to_string(&one.kinds)?])?;
+    }
+    Ok(())
 }
 
 fn item(r: &rusqlite::Row) -> Result<Item> {

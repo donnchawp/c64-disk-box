@@ -130,6 +130,20 @@ pub fn subfolders(dir: &Path) -> Vec<PathBuf> {
     names(dir).into_iter().map(|n| dir.join(n)).filter(|p| p.is_dir()).collect()
 }
 
+/// Every file in a folder and those inside it, by its name in small letters.
+pub fn everything(dir: &Path) -> BTreeMap<String, PathBuf> {
+    fn walk(dir: &Path, depth: u8, out: &mut BTreeMap<String, PathBuf>) {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if name.starts_with('.') { continue }
+            if e.file_type().is_ok_and(|t| t.is_dir()) { if depth < 3 { walk(&e.path(), depth + 1, out) } } else { out.insert(name, e.path()); }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, 0, &mut out);
+    out
+}
+
 fn playable(dir: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, depth: u8, out: &mut Vec<(u8, PathBuf)>) {
         for p in names(dir).into_iter().map(|n| dir.join(n)) {

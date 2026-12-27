@@ -12,7 +12,8 @@ You need [Rust](https://rustup.rs). `make help` lists the other commands.
 
 - **Boxes** on the left hold your disks: favourites, mixed disks and competitions, by year.
 - **★** keeps a release or a whole disk in your favourites. **♥** is for groups: new disks try to include a game from a group you like.
-- **Find anything** at the top left searches your disks and your whole Assembly64 library, by name or group. Click a group to see everything by it. It works offline.
+- **Find anything** at the top left searches your disks, competitions and your whole Assembly64 library, by name or group. Click a group to see everything by it. It works offline.
+- **All competitions** has every competition in your library, a year at a time. Open one to see its entries by category and place, and its other years.
 - **Run** starts VICE. The arrow beside it picks another setup, and that release remembers it.
 - **Disk 1, Disk 2…** along the bottom swap disks while a demo runs. If they are in the wrong order, use **Fix disks**.
 - **↗** opens a release or competition on CSDb in your browser.
@@ -27,6 +28,8 @@ Screenshots, ratings and dates come from [CSDb](https://csdb.dk). [Its rules](ht
 ## Searching
 
 The first time it opens, the app reads the names of everything in your library in the background, which takes a few minutes. After that it only reads collections that Assembly64 has updated. Assembly64's folders don't always say who made something, so some results have no group, and the same release can appear twice if it isn't certain that both copies are the same.
+
+Competition folders only name the group. When you open a competition, the app looks for the same files elsewhere in your library to find each title. If it isn't sure, it shows the group instead.
 
 ## Where things are kept
 

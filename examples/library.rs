@@ -1,7 +1,7 @@
 //! Reads the real library into an index of its own, then times some searches. Only reads the library.
 //! `cargo run --release --example library -- INDEX_FILE [ONLY_THESE_COLLECTIONS…]`
 use anyhow::{Context, Result};
-use c64_disk_box::{folders, index::{Index, Query}, indexer::mark, library::Library, place, store::Store};
+use c64_disk_box::{folders, index::{Index, Query}, indexer::mark, library::Library, party::entrants, place, store::Store, titles::title_of};
 use std::{path::PathBuf, time::Instant};
 
 fn main() -> Result<()> {
@@ -36,6 +36,22 @@ fn main() -> Result<()> {
         let named = |i: &c64_disk_box::index::Item| format!("{} / {} ({}, {} places, {} versions)", i.release.name, i.release.group, i.release.year, i.release.entries.len(), i.versions);
         println!("\n\"{text}\" {taken:.1?}: {} groups {:?}; {} items; close {:?} {:?}", f.all_groups, f.groups.iter().take(3).map(|g| (&g.name, g.releases)).collect::<Vec<_>>(), f.all_items, f.close_groups.iter().take(3).map(|g| &g.name).collect::<Vec<_>>(), f.close.iter().take(3).map(named).collect::<Vec<_>>());
         for i in f.items.iter().take(4) { println!("   {}", named(i)) }
+    }
+    let t = Instant::now();
+    let years = i.look(&Query::Year(0))?.years;
+    let mut all = vec![];
+    for y in &years { all.extend(i.look(&Query::Year(*y))?.competitions) }
+    println!("\n{} competitions in {} years with {} entries, all listed in {:.1?}", all.len(), years.len(), all.iter().map(|c| c.entries).sum::<usize>(), t.elapsed());
+    i.set_note("combined", "yes")?;
+    for (year, name) in [(2026, "C64GFX.com CharSet Logo Compo 2026"), (2026, "X2026"), (2024, "Fjälldata 2024"), (1996, "The Party 1996"), (1988, "Dexion Meeting 1988")] {
+        let t = Instant::now();
+        let e: Vec<_> = entrants(year, name, None, &[], None, &lib).into_iter().flat_map(|c| c.1).collect();
+        let listed = t.elapsed();
+        let count = |e: &[c64_disk_box::party::Entrant]| e.iter().filter(|e| title_of(&i, &lib, &e.release, &|| false).is_some()).count();
+        let (t, n) = (Instant::now(), count(&e));
+        let (first, t) = (t.elapsed(), Instant::now());
+        count(&e);
+        println!("{name}: {} entries in {listed:.1?}, {n} titles in {first:.1?}, again in {:.1?}; other years {:?}", e.len(), t.elapsed(), i.look(&Query::Series { year, name: name.into() })?.competitions.iter().map(|c| c.year).collect::<Vec<_>>());
     }
     let t = Instant::now();
     let f = i.look(&Query::Group { name: "Fairlight".into(), kind: None })?;
