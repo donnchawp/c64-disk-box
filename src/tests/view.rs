@@ -156,14 +156,14 @@ fn files_that_turn_up_later_can_be_run() {
         let w = World::new();
         set_contact(&w.store(), "me@example.org").unwrap();
         let game = w.at("lib/Games/Game10/Grp");
-        fs::rename(&game, w.at("held")).unwrap();
+        once_free(|| fs::rename(&game, w.at("held")));
         let empty = |v: &View| v.window.get_box_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).find(|t| t.key == "10").map(|t| (t.empty, t.has_image));
         let v = w.open(Csdb::default());
         s.until("first disk", || !shown(&v).is_empty());
         v.window.invoke_open_box_page();
         s.until("marked as empty, with its picture", || empty(&v) == Some((true, true)));
         drop(v);
-        fs::rename(w.at("held"), &game).unwrap();
+        once_free(|| fs::rename(w.at("held"), &game));
         let v = w.open(Csdb::default());
         s.until("disc", || !shown(&v).is_empty());
         v.window.invoke_open_box_page();
@@ -231,7 +231,7 @@ fn making_another_disc_without_the_drive_says_so_and_keeps_the_disc() {
         let v = w.open(Csdb::default());
         s.until("first disk", || !shown(&v).is_empty());
         let before = shown(&v);
-        fs::rename(w.at("lib"), w.at("unplugged")).unwrap();
+        once_free(|| fs::rename(w.at("lib"), w.at("unplugged")));
         v.window.invoke_another();
         s.run(300);
         assert!(v.window.get_status().contains("Connect the drive") && !v.window.get_busy());
@@ -564,6 +564,11 @@ fn every_tile_says_what_type_it_is_if_that_is_known() {
 }
 
 const ENTRY: &str = "CSDB-music-year-party-group|2026/Zoo 2026/C64 Music/03. Group3";
+/// Windows won't move or delete a file, or a folder with one in it, while a thread of the app is still finishing with it.
+fn once_free(act: impl Fn() -> std::io::Result<()>) {
+    let started = Instant::now();
+    while let Err(e) = act() { assert!(started.elapsed() < Duration::from_secs(20), "{e}"); std::thread::sleep(Duration::from_millis(20)) }
+}
 /// The app ignores an index in another format, as if the library hadn't been read yet. Windows won't let an open file be moved away.
 fn set_format(index: &std::path::Path, to: u32) -> u32 {
     let c = rusqlite::Connection::open(index).unwrap();
@@ -886,7 +891,7 @@ fn a_saved_old_disk_opens_without_the_drive() {
         s.until("a disk", || shown(&v).len() == 6 && v.window.get_page() == Page::Mixed);
         let had = shown(&v);
         v.window.invoke_back();
-        fs::rename(w.at("lib"), w.at("away")).unwrap();
+        once_free(|| fs::rename(w.at("lib"), w.at("away")));
         let l = v.window.get_old_lines().iter().next().unwrap();
         v.window.global::<Do>().invoke_open_party(l.party);
         assert_eq!(shown(&v), had);
@@ -939,8 +944,8 @@ fn old_disks_are_on_the_shelf_after_a_restart() {
         s.until("a disk", || made(&v) == ["1988"]);
         v.close();
         drop(v);
-        fs::rename(w.at("lib"), w.at("away")).unwrap();
-        fs::remove_file(w.place().index()).unwrap();
+        once_free(|| fs::rename(w.at("lib"), w.at("away")));
+        once_free(|| fs::remove_file(w.place().index()));
         let v = w.open(Csdb::default());
         assert!(on_shelf(&v) && made(&v) == ["1988"]);
     })
@@ -955,7 +960,7 @@ fn failing_to_make_a_disk_leaves_the_running_game_its_buttons() {
         s.until("a disk", || shown(&v).len() == 6 && v.window.get_page() == Page::Mixed);
         v.window.global::<Do>().invoke_run(shown(&v)[0].as_str().into());
         assert!(v.window.get_playing());
-        fs::rename(w.at("lib"), w.at("away")).unwrap();
+        once_free(|| fs::rename(w.at("lib"), w.at("away")));
         v.window.invoke_another();
         assert!(v.window.get_status().contains("drive") && v.window.get_playing());
         v.window.invoke_close_vice();
@@ -1076,7 +1081,7 @@ fn unplugging_the_drive_ends_the_show_and_says_why() {
         let v = at_the_show(s, &w, 60);
         v.window.invoke_play_show();
         s.until("an intro", || watched(&v).len() == 1);
-        fs::rename(w.at("lib"), w.at("away")).unwrap();
+        once_free(|| fs::rename(w.at("lib"), w.at("away")));
         v.window.invoke_next_intro();
         s.until("the end", || !v.window.get_showing());
         assert!(v.window.get_status().contains("drive") && !v.window.get_playing());

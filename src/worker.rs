@@ -209,9 +209,8 @@ impl<F: Fetch> Keeper<F> {
         let Some(l) = self.library.as_ref().filter(|l| l.connected()) else { return false };
         let data = empty && !l.memory(r, None).is_empty();
         let was = |space| self.store.get::<bool>(space, &r.key);
-        eprintln!("CHECK look {} empty {empty} data {data} was {:?} {:?} files {:?}", r.key, was("empty"), was("only data"), l.files(r));
         if was("empty") == Some(empty) && was("only data").unwrap_or(false) == data { return false }
-        let x = self.store.put("only data", &r.key, &data).and_then(|_| self.store.put("empty", &r.key, &empty)); eprintln!("CHECK {} {empty} {data} {x:?}", r.key); x.is_ok()
+        self.store.put("only data", &r.key, &data).and_then(|_| self.store.put("empty", &r.key, &empty)).is_ok()
     }
 
     /// Finds the picture and details for a release on screen.

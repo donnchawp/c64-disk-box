@@ -411,7 +411,7 @@ impl View {
         looks.start(TimerMode::Repeated, Duration::from_millis(250), move || if let Some(v) = me.upgrade() {
             if v.typed.get().is_some_and(|t| t.elapsed() < TYPING) { return }
             let w = v.wanted.take();
-            if !w.is_empty() { eprintln!("CHECK ask {:?}", w.iter().map(|r| &r.key).collect::<Vec<_>>()); let _ = v.ask.send(Ask::Show(w)); }
+            if !w.is_empty() { let _ = v.ask.send(Ask::Show(w)); }
         });
         let me = self.me.clone();
         // Tiles still waiting for a picture ask again now and then.
@@ -483,7 +483,6 @@ impl View {
                 }
             }
             News::Looked(key) => {
-                eprintln!("CHECK told {key}");
                 let id = self.known.borrow().get(&key).and_then(|r| r.id);
                 if let Some((id, d)) = id.and_then(|i| Some((i, remembered(&self.store, i)?))) { self.details.borrow_mut().insert(id, d); }
                 self.redraw(|r| r.key == key)
