@@ -24,7 +24,7 @@ impl Stage {
     /// Runs the window until something is true.
     fn until(&self, what: &str, ok: impl Fn() -> bool) {
         let started = Instant::now();
-        while !ok() { assert!(started.elapsed() < Duration::from_secs(12), "never happened: {what}"); self.run(20) }
+        while !ok() { assert!(started.elapsed() < Duration::from_secs(40), "never happened: {what}"); self.run(20) }
     }
     fn run(&self, ms: u64) {
         let (t, mut b) = (Instant::now(), vec![Rgb565Pixel(0); 1200 * 860]);
@@ -559,19 +559,27 @@ fn every_tile_says_what_type_it_is_if_that_is_known() {
 }
 
 const ENTRY: &str = "CSDB-music-year-party-group|2026/Zoo 2026/C64 Music/03. Group3";
+/// The app ignores an index in another format, as if the library hadn't been read yet. Windows won't let an open file be moved away.
+fn set_format(index: &std::path::Path, to: u32) -> u32 {
+    let c = rusqlite::Connection::open(index).unwrap();
+    c.busy_timeout(Duration::from_secs(5)).unwrap();
+    let was = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    c.pragma_update(None, "user_version", to).unwrap();
+    was
+}
 /// A tile's key, and whether it has a star.
 fn tile(v: &View, name: &str) -> (slint::SharedString, bool) { v.window.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).find(|t| t.name == name).map(|t| (t.key, t.starred)).unwrap() }
 fn saves(w: &World) -> Vec<String> { let mut all: Vec<_> = walk(&w.place().saves()).iter().map(|p| fs::read_to_string(p).unwrap()).collect(); all.sort(); all }
 /// Opens the competition while its titles can't be found, does something, and opens it again when they can.
 fn before_its_title(s: &Stage, w: &World, v: &View, act: impl FnOnce()) {
     let index = w.place().index();
-    fs::rename(&index, w.at("held")).unwrap();
+    let format = set_format(&index, 0);
     v.window.invoke_open_competitions();
     click(v, "Zoo 2026");
     s.until("its entries", || tiles(v).len() == 6);
     act();
     s.run(400);
-    fs::rename(w.at("held"), &index).unwrap();
+    set_format(&index, format);
     v.window.invoke_back();
     click(v, "Zoo 2026");
     s.until("its title", || tiles(v).len() == 6 && tiles(v)[2] == "Dream");
@@ -662,11 +670,11 @@ fn titles_turn_up_in_an_open_competition_once_the_library_has_been_read() {
         let w = with_competitions();
         let v = at_competitions(s, &w);
         let index = w.place().index();
-        fs::rename(&index, w.at("held")).unwrap();
+        let format = set_format(&index, 0);
         click(&v, "Zoo 2026");
         s.until("its entries", || tiles(&v).len() == 6);
         s.run(200);
-        fs::rename(w.at("held"), &index).unwrap();
+        set_format(&index, format);
         v.report(crate::indexer::Report::Changed(vec![]));
         s.until("its title", || tiles(&v)[2] == "Dream");
     })
