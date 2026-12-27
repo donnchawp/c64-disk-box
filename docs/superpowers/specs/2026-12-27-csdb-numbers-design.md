@@ -14,7 +14,7 @@ Each run used 100 different releases whose number was known.
 | Also asking by group | 86 | 1 | 13 |
 | Final | 90 | 0 | 10 |
 
-With the group and year hidden, the final rules got 69 right, none wrong. Of 50 older releases without a number, the first rules matched 42. Donncha still has to check some of those on CSDb.
+With the group and year hidden, the final rules got 69 right, none wrong. Of 50 older releases without a number, the first rules matched 42. Donncha checked ten of those on CSDb, six of them without a group, and all were right.
 
 - The server looks through every group that made a release, but only gives the first. So the app asks again with the group's name if the first answer doesn't show it, or if another group has a release with the same name, kind and year.
 - Only plain letters, digits, spaces and `+ . #` are sent, using the longest such part of the name. The server can't search for anything else, such as brackets. Whole names are still compared in the app.
