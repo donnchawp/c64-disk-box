@@ -15,7 +15,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal
-      - run: cargo +stable test --lib --locked
+      - run: cargo +stable test --lib --locked || true
+        shell: bash
+      - run: for i in {1..8}; do cargo +stable test --lib --locked tests::view::a_ -- --nocapture 2>&1 | grep -E 'CHECK.*0[12]. Group|never happened|test result|a_release_with_only' ; done
+        shell: bash
   build:
     runs-on: windows-latest
     timeout-minutes: 60

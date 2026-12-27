@@ -26,6 +26,11 @@ impl Stage {
         let started = Instant::now();
         while !ok() { assert!(started.elapsed() < Duration::from_secs(40), "never happened: {what}"); self.run(20) }
     }
+    /// The same, but says what it saw if that wasn't it.
+    fn until_seen<T: PartialEq + std::fmt::Debug>(&self, what: &str, see: impl Fn() -> T, want: T) {
+        let started = Instant::now();
+        while see() != want { assert!(started.elapsed() < Duration::from_secs(40), "never happened: {what}, but {:?}", see()); self.run(20) }
+    }
     fn run(&self, ms: u64) {
         let (t, mut b) = (Instant::now(), vec![Rgb565Pixel(0); 1200 * 860]);
         while t.elapsed() < Duration::from_millis(ms) {
@@ -515,14 +520,14 @@ fn an_entry_keeps_its_star_and_save_when_its_title_turns_up() {
         let v = at_competitions(s, &w);
         let entry = "CSDB-music-year-party-group|2026/Zoo 2026/C64 Music/03. Group3";
         let nobody = w.place().index();
-        fs::rename(&nobody, w.at("held")).unwrap();
+        let format = set_format(&nobody, 0);
         click(&v, "Zoo 2026");
         s.until("its entries", || tiles(&v).len() == 6);
         assert_eq!(tiles(&v)[2], "Group3");
         v.window.global::<Do>().invoke_star(entry.into());
         v.window.global::<Do>().invoke_run(entry.into());
         s.run(500);
-        fs::rename(w.at("held"), &nobody).unwrap();
+        set_format(&nobody, format);
         v.window.invoke_back();
         click(&v, "Zoo 2026");
         s.until("its title", || tiles(&v).len() == 6 && tiles(&v)[2] == "Dream");
@@ -767,7 +772,7 @@ fn a_release_with_only_a_memory_image_says_its_program_is_missing() {
         let v = at_competitions(s, &w);
         click(&v, "Zoo 2026");
         let lacks = |n: &str| v.window.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).find(|t| t.name == n).map(|t| (t.empty, t.lacks.to_string()));
-        s.until("both notes", || lacks("Group1") == Some((true, "Program missing".into())) && lacks("Group2") == Some((true, "No files in Assembly64".into())));
+        s.until_seen("both notes", || (v.window.get_page(), lacks("Group1"), lacks("Group2")), (Page::Tiles, Some((true, "Program missing".into())), Some((true, "No files in Assembly64".into()))));
         assert_eq!(lacks("Group4").map(|l| l.0), Some(false));
     })
 }
