@@ -91,7 +91,7 @@ impl Store {
     }
 
     pub fn get<T: DeserializeOwned>(&self, space: &str, key: &str) -> Option<T> {
-        let j: String = self.0.borrow().query_row("SELECT value FROM kept WHERE space = ? AND key = ?", [space, key], |r| r.get(0)).optional().ok()??;
+        let j: String = self.0.borrow().query_row("SELECT value FROM kept WHERE space = ? AND key = ?", [space, key], |r| r.get(0)).optional().inspect_err(|e| eprintln!("CHECK get {space} {key} {e:?}")).ok()??;
         serde_json::from_str(&j).ok()
     }
     pub fn has(&self, space: &str, key: &str) -> bool {
