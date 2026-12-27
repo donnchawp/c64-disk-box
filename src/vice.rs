@@ -239,8 +239,13 @@ impl Drop for Vice {
 pub fn find(home: &Path) -> Option<PathBuf> {
     let known = fs::read_to_string(home.join(".assembly64/db/emulators.json")).ok()
         .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok()).unwrap_or_default();
-    let from_a64 = known.iter().filter_map(|e| Some(Path::new(e.get("path")?.as_str()?).parent()?.join("bin")));
+    let from_a64 = known.iter().filter_map(|e| folder_in(Path::new(e.get("path")?.as_str()?).parent()?));
     let apps = fs::read_dir("/Applications").into_iter().flatten().flatten()
         .filter(|e| e.file_name().to_string_lossy().to_lowercase().starts_with("vice")).map(|e| e.path().join("bin"));
-    from_a64.chain(apps).chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from)).find(|d| d.join("x64sc").is_file())
+    from_a64.chain(apps).chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from)).find(|d| has_vice(d))
 }
+
+/// Where the programs are, given VICE's own folder or the one they are in.
+pub fn folder_in(chosen: &Path) -> Option<PathBuf> { [chosen.join("bin"), chosen.into()].into_iter().find(|d| has_vice(d)) }
+/// Programs have an ending on Windows.
+fn has_vice(dir: &Path) -> bool { dir.join(format!("x64sc{}", std::env::consts::EXE_SUFFIX)).is_file() }

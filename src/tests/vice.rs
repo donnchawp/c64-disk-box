@@ -172,8 +172,8 @@ fn stopping_vice_stops_everything_it_started() {
     use std::os::unix::fs::PermissionsExt;
     let d = tempfile::tempdir().unwrap();
     let (bin, note) = (d.path().join("x64sc"), d.path().join("child"));
-    // Like VICE's launcher, but with a child that ignores polite requests.
-    std::fs::write(&bin, format!("#!/bin/bash\n(trap '' TERM; echo $BASHPID > '{}'; while true; do sleep 0.1; done) &\nwait\n", note.display()).replace("$BASHPID", "$(sh -c 'echo $PPID')")).unwrap();
+    // Like VICE's launcher, but with a child that ignores polite requests. The Mac's bash is too old for BASHPID.
+    std::fs::write(&bin, format!("#!/bin/bash\n(trap '' TERM; echo ${{BASHPID:-$(sh -c 'echo $PPID')}} > '{}'; while true; do sleep 0.1; done) &\nwait\n", note.display())).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let v = Vice::start(d.path(), &Setup::default(), Path::new("/x/a.d64"), &[], None, &d.path().join("t")).unwrap();
     let pid = loop { if let Some(p) = std::fs::read_to_string(&note).ok().filter(|p| p.ends_with('\n')) { break p.trim().to_string() } thread::sleep(std::time::Duration::from_millis(10)) };
@@ -260,4 +260,26 @@ fn the_next_program_is_started_in_the_same_vice() {
 fn a_vice_that_says_nothing_has_not_started_the_next_program() {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     assert!(Monitor(l.local_addr().unwrap().port()).autostart(Path::new("/x/2.prg")).is_err());
+}
+
+fn put_vice(dir: &Path) { std::fs::create_dir_all(dir).unwrap(); std::fs::write(dir.join(format!("x64sc{}", std::env::consts::EXE_SUFFIX)), "").unwrap() }
+
+/// On Windows, Assembly64 is told where the program itself is. On a Mac, it's an app beside the folder of programs.
+#[test]
+fn finds_the_vice_that_assembly64_uses() {
+    for program in ["VICE/bin/x64sc.exe", "VICE/x64sc.app"] {
+        let d = tempfile::tempdir().unwrap();
+        put_vice(&d.path().join("VICE/bin"));
+        std::fs::create_dir_all(d.path().join(".assembly64/db")).unwrap();
+        std::fs::write(d.path().join(".assembly64/db/emulators.json"), serde_json::json!([{ "path": d.path().join(program) }]).to_string()).unwrap();
+        assert_eq!(crate::vice::find(d.path()), Some(d.path().join("VICE/bin")), "{program}");
+    }
+}
+
+#[test]
+fn vice_can_be_chosen_by_its_own_folder_or_the_one_with_the_programs() {
+    let d = tempfile::tempdir().unwrap();
+    put_vice(&d.path().join("VICE/bin"));
+    for chosen in ["VICE", "VICE/bin"] { assert_eq!(crate::vice::folder_in(&d.path().join(chosen)), Some(d.path().join("VICE/bin"))) }
+    assert_eq!(crate::vice::folder_in(d.path()), None);
 }

@@ -1,0 +1,20 @@
+C64 Disk Box
+
+This is a first try on Linux. It has only been used on a Mac until now, so please say what breaks.
+
+You need a 64-bit Intel or AMD PC, Assembly64 with some collections installed, and VICE 3.9.
+
+1. Unpack everything into a folder of its own and run ./c64-disk-box
+2. If the app doesn't find VICE, open Settings and choose the folder with x64sc in it. It can't use VICE from Flatpak or Snap yet.
+3. If VICE says that it can't load its ROMs, that's because Debian and Ubuntu leave them out of their package. They come with VICE's own source code.
+4. The first time, it reads the names of everything in your library. That can take a few minutes, and you can use the app meanwhile.
+
+Screenshots come from CSDb. They need an e-mail address in Settings, because CSDb asks for one. It is only sent to CSDb.
+
+To find those screenshots, the names and groups of what you look at are sent to Assembly64's server. Nothing about you is sent.
+
+The app only reads your Assembly64 folders. What it keeps goes in "C64 Disk Box" in your Documents.
+
+It is free software under the GPL, version 3. See LICENSE. The source code is in source.tar.gz.
+
+Report problems at https://github.com/donnchawp/c64-disk-box/issues

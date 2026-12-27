@@ -1,0 +1,47 @@
+name: Linux
+on:
+  push:
+    branches: [linux]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # An old Ubuntu, as programs built on it also run on newer systems.
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libfontconfig1-dev
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --lib --locked
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libfontconfig1-dev xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libgl1 libegl1 libgl1-mesa-dri
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build --release --locked
+      - name: See that it starts
+        run: |
+          # timeout answers 124 if it was still running, which is what it should be.
+          code=0; HOME=$(mktemp -d) xvfb-run -a timeout 15 target/release/c64-disk-box || code=$?
+          test "$code" = 124
+          ldd target/release/c64-disk-box
+      - name: Put it together
+        run: |
+          mkdir -p "out/c64-disk-box"
+          cp target/release/c64-disk-box LICENSE ui/icon/icon.png "linux/Read me first.txt" out/c64-disk-box/
+          git archive --format=tar.gz -o out/c64-disk-box/source.tar.gz HEAD . ':!docs'
+          # Kept as one file, so that the program can still be run after unpacking.
+          tar -C out -czf C64-Disk-Box-Linux.tar.gz c64-disk-box
+      - uses: actions/upload-artifact@v7
+        with:
+          name: C64 Disk Box for Linux
+          path: C64-Disk-Box-Linux.tar.gz
+          if-no-files-found: error
+          retention-days: 14

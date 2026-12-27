@@ -389,7 +389,7 @@ impl View {
             let _ = v.reader.send(Tell::Library(l));
             v.show_setups()
         }));
-        on!(on_choose_vice, |v| v.choose(true, |v, p| match [p.join("bin"), p].into_iter().find(|d| d.join("x64sc").is_file()) {
+        on!(on_choose_vice, |v| v.choose(true, |v, p| match vice::folder_in(&p) {
             Some(bin) => { let _ = v.store.put("settings", "vice", &bin); *v.vice.borrow_mut() = Some(bin); v.window.set_settings_message("".into()); v.show_setups(); v.draw_note() }
             None => v.window.set_settings_message("There is no x64sc in that folder. Choose the VICE folder itself.".into()),
         }));
