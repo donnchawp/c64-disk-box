@@ -1,58 +1,87 @@
 # C64 Disk Box
 
-Each time [Assembly64](https://hackerswithstyle.se/assembly/) updates, this makes you a disk: one demo, two games and a note, like a friend used to send. The rest of the update is in the box behind it. Click a picture to run it in [VICE](https://vice-emu.sourceforge.io/).
+I used to swap C64 disks with friends years ago. These days I use [Assembly64](https://hackerswithstyle.se/assembly/), and it has more C64 stuff than I'll ever get through, but when it updates I find it hard to see what's new.
 
-You need Assembly64, which does all the downloading, and VICE 3.9. So far it has only been tried on a Mac.
+So this makes me a disk. Every time Assembly64 updates you get one demo, two games and a note, like a friend used to send. Click a picture and it runs in [VICE](https://vice-emu.sourceforge.io/).
+
+If you don't fancy what's on it, click **Make me another disk** and you'll get a different demo and games from the same update. Everything else that arrived is in the box behind the disk, if you'd rather look through it all yourself.
+
+You'll need Assembly64, because it does all the downloading, and VICE 3.9. I've only tried this on a Mac so far.
+
+## Installing it
+
+You'll need [Rust](https://rustup.rs) too. On a Mac, run this:
 
     make install
 
-You need [Rust](https://rustup.rs). On a Mac, that puts **C64 Disk Box** in Applications. Run it again to update the app. The first time it opens, macOS asks if it can use Documents, and the drive with your library if that's an external one. It asks again after an update, because the app isn't signed with an Apple developer account.
+That builds the app and puts **C64 Disk Box** in Applications. Run it again when you want to update.
+
+The first time you open it, macOS will ask if it can use your Documents folder, and the drive your library is on if that's an external one. It'll probably ask again after an update because I don't have an Apple developer account to sign it with.
 
 `make run` starts it without installing anything, and `make help` lists the other commands.
 
 ## Using it
 
-- **Boxes** on the left hold your disks: favourites, mixed disks and competitions, by year.
-- **★** keeps a release or a whole disk in your favourites. **♥** is for groups: new disks try to include a game from a group you like.
-- **Find anything** at the top left searches your disks, competitions and your whole Assembly64 library, by name or group. Click a group to see everything by it. It works offline.
-- **All competitions** has every competition in your library, a year at a time. Open one to see its entries by category and place, and its other years.
-- **Run** starts VICE. The arrow beside it picks another setup, and that release remembers it.
-- A demo that comes with a `.reu` file, the contents of a memory expansion, gets one for that run. If there are several, pick one in the bar.
-- **Disk 1, Disk 2…** along the bottom swap disks while a demo runs. If they are in the wrong order, use **Fix disks**.
-- **↗** opens a release or competition on CSDb in your browser.
-- **Settings** has your VICE setups, and which one runs what. Tapes have their own choice, because some fast disk ROMs can't load them. You can add a setup with your own config file, a cartridge, or both. Your saved VICE settings are never changed.
+- Your disks are in **boxes** on the left. There's one for favourites, then mixed disks and competitions by year.
+- **★** keeps a release, or a whole disk, in your favourites.
+- **♥** is for groups. If you like a group, new disks will try to include one of their games.
+- **Find anything** at the top left searches your disks, the competitions and your whole Assembly64 library by name or group. Click a group to see everything they did. It works offline.
+- **All competitions** shows every competition in your library, a year at a time. Open one to see who came where, and to get to the same party in other years.
+- **Run** starts VICE. Use the arrow beside it to pick a different setup, and it'll remember that for the release.
+- **Disk 1, Disk 2…** along the bottom swap disks while a demo is running. If they're in the wrong order, click **Fix disks**.
+- **↗** opens the release or competition on CSDb in your browser.
 
-Open the app after Assembly64 updates and before you next restart it, because Assembly64 clears its update lists. If you miss some, the app works out what it can from the library.
+Some demos come with a `.reu` file, which is what goes in a memory expansion. VICE gets one for that run. If there are a few of them you can pick one in the bar.
 
-## CSDb
+**Settings** has your VICE setups, and you can choose which one runs demos, games and so on. You can add your own with a config file, a cartridge, or both. Tapes have their own setting. I use a DolphinDOS ROM and it can't load tapes, so I needed a separate setup for them. The app never changes your saved VICE settings.
 
-Screenshots, ratings and dates come from [CSDb](https://csdb.dk). [Its rules](https://csdb.dk/webservice/) ask every program to say how to reach you, so nothing is fetched until you type your e-mail address into Settings. It goes only to csdb.dk. The app asks for one thing at a time, one second apart, only for what you are looking at, and keeps the answers. The service is for personal, non-profit use.
+Open the app after Assembly64 updates, before you restart Assembly64. It clears its update lists when it starts. If you forget, the app works out what it can from the library.
+
+## Old disks
+
+Pick a year, or let the app pick one, and it makes a disk of three demos and three games from your library. It goes for cracked games where it can, because you get the intros too. Sometimes those are better than the game! Each game links to all the other versions you have.
+
+The library doesn't say when a game came out, so the app looks for its music in the HVSC collections and uses the year from that. It's wrong now and then, and a game with no date might turn up as a surprise.
+
+## Intro show
+
+This plays random crack intros, one after another, until you stop it. You won't see the same one twice until you've seen them all. I have over 13,000 of them, so that'll take a while..
+
+Click **Next** to skip one or **Stay** to keep watching it. If you like one, star it and you'll find it in Favourites. You'll need the C64ORG or CSDb intros collection in Assembly64.
 
 ## Searching
 
-The first time it opens, the app reads the names of everything in your library in the background, which takes a few minutes. After that it only reads collections that Assembly64 has updated. Assembly64's folders don't always say who made something, so some results have no group, and the same release can appear twice if it isn't certain that both copies are the same.
+The first time you open the app it reads the names of everything in your library. It does that in the background and it takes a few minutes. After that it only reads the collections that Assembly64 has updated.
 
-Competition folders only name the group. When you open a competition, the app looks for the same files elsewhere in your library to find each title. If it isn't sure, it shows the group instead.
+Assembly64's folders don't always say who made something, so some results have no group. You might see the same release twice as well, if the app can't be sure that both copies are the same.
 
-**Old disks** makes a disk of three demos and three games from any year in your library, or lets the app pick the year. The games are cracks where possible, so you see the intros, and each links to every other version you have. The library doesn't say when games came out, so the app works it out from their music in the HVSC collections. That is sometimes wrong, and a game it can't date may turn up as a surprise.
+Competition folders only have the name of the group. When you open a competition, the app looks for the same files elsewhere in your library to find the titles. If it isn't sure, you'll see the group's name instead.
 
-**Intro show** plays random crack intros one after another in the same VICE window until you stop it, and doesn't repeat any until you've seen them all. Next skips one and Stay keeps it on. Star one you like and it goes to Favourites. It needs the C64ORG or CSDb intros collection in Assembly64.
+## CSDb
 
-Assembly64 only gives CSDb numbers for its latest update, so most competitions open without screenshots. **Add CSDb link** on a competition's page fixes that one: paste the address of its page on CSDb, or any of its entries, or type the event's number. The app checks that it is the right party and year.
+The screenshots, ratings and dates come from [CSDb](https://csdb.dk). [Their rules](https://csdb.dk/webservice/) say that programs must include a way to contact you, so nothing is fetched until you add your e-mail address in Settings. It's only sent to csdb.dk.
+
+The app only asks for what you're looking at, one request at a time with a second between them, and it keeps the answers. The service is for personal, non-profit use, so please don't be mean to it.
+
+Assembly64 only gives out CSDb numbers for its latest update, so most competitions won't have screenshots when you open them. Click **Add CSDb link** on the competition's page to fix that. Paste in the address of the event on CSDb, or any release from it, or type the event's number. The app checks that it's the right party and year.
 
 ## Where things are kept
 
 Everything is in `~/Documents/C64 Disk Box`:
 
-- `Data` has your boxes, stars, setups and settings, including your CSDb e-mail address. `library.db` in there is the search index, about 300 MB for a full library.
-- `Pictures` has screenshots from CSDb.
-- `Saves` has disks that a game saved to.
-- `VICE` has working files for the VICE that is running.
+- `Data` has your boxes, stars, setups and settings, and that includes your e-mail address. The search index, `library.db`, is in there too. It's about 300MB for a full library.
+- `Pictures` has the screenshots from CSDb.
+- `Saves` has any disks that a game saved to.
+- `VICE` has working files for the VICE that's running.
 
-**Settings → Your disks** moves it all to another folder. The only thing kept elsewhere is a note of that folder's location, in `~/.config/c64-disk-box/location`. To back up, quit the app and copy the folder.
+You can move it all to another folder in **Settings → Your disks**. The only thing kept anywhere else is a note of where that folder is, in `~/.config/c64-disk-box/location`. To back it up, quit the app and copy the folder.
 
-VICE runs a temporary copy of each disk. If a game saves to it, the disk goes in `Saves` and is used next time; otherwise the copy goes away. If Assembly64 brings a newer version of a disk, your old one is kept beside it with the date in its name. The app only ever reads Assembly64's folders. If a collection's folder disappears, for example because a download failed, the app names it at the top of the window.
+VICE gets a copy of each disk. If a game saves to it, the disk goes into `Saves` and you'll get that one the next time you play. If Assembly64 brings a newer version of the disk, your old one is kept beside it with the date in its name.
+
+The app only reads Assembly64's folders and never writes to them. If a collection's folder goes missing (I've had downloads fail) you'll see its name at the top of the window.
 
 ## Licence
 
-GPL-3.0-only. It includes no games, ROMs or cartridges.
+GPL-3.0-only. There are no games, ROMs or cartridges in here.
+
+If something breaks, or you have an idea for it, open an issue and tell me about it.
