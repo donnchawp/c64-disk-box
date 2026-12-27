@@ -121,9 +121,9 @@ pub struct View {
     /// The entries of the competition being opened haven't arrived yet.
     opening: Cell<bool>,
 }
-/// A page to go back to, and the disk that was open there.
+/// A page to go back to, and the disk or list of releases that was open there.
 #[derive(Clone)]
-struct Step { page: Page, heading: SharedString, what: Option<What> }
+struct Step { page: Page, heading: SharedString, what: Option<What>, list: Option<(Query, SharedString)> }
 
 /// Which group a row belongs to, and which of its cards it holds. A heading holds none.
 type Span = (usize, Option<(usize, usize)>);
@@ -588,6 +588,11 @@ impl View {
         self.ask_for(q)
     }
     fn open_group(&self, name: &str) {
+        if self.window.get_page() == Page::Group {
+            if matches!(&*self.group.borrow(), Some(Query::Group { name: n, .. }) if n == name) { return }
+            // The page stays, but what it lists doesn't.
+            self.back.borrow_mut().push(self.here())
+        }
         self.window.set_group_kind(0);
         self.window.set_group_heading(name.into());
         self.window.set_group_summary("".into());
@@ -967,7 +972,7 @@ impl View {
 
     // Pages
 
-    fn here(&self) -> Step { Step { page: self.window.get_page(), heading: self.window.get_heading(), what: self.what.borrow().clone() } }
+    fn here(&self) -> Step { Step { page: self.window.get_page(), heading: self.window.get_heading(), what: self.what.borrow().clone(), list: self.group.borrow().clone().filter(|_| self.window.get_page() == Page::Group).map(|q| (q, self.window.get_group_heading())) } }
     fn go(&self, page: Page) {
         let here = self.here();
         if here.page == page { return }
@@ -989,6 +994,16 @@ impl View {
             }
         }
         w.set_heading(step.heading);
+        if let Some((q, heading)) = step.list.filter(|l| Some(&l.0) != self.group.borrow().as_ref()) {
+            let kind = match &q { Query::Group { kind, .. } | Query::From { kind, .. } => *kind, _ => None };
+            w.set_group_kind(kind.and_then(|k| Kind::ALL.iter().position(|a| *a == k)).map_or(0, |i| i as i32 + 1));
+            w.set_group_heading(heading);
+            w.set_group_summary("".into());
+            self.in_group.set(vec![]);
+            *self.group.borrow_mut() = Some(q.clone());
+            self.fresh_group.set(true);
+            self.ask_for(q)
+        }
         w.set_page(step.page);
         if matches!(step.page, Page::Competitions | Page::Old | Page::Show) { w.set_selected("".into()) }
         self.redraw(|_| true)
@@ -996,7 +1011,7 @@ impl View {
     fn say_empty(&self, heading: &str, summary: &str) {
         self.window.set_heading(heading.into());
         self.window.set_summary(summary.into());
-        let empty = Step { page: Page::Empty, heading: heading.into(), what: None };
+        let empty = Step { page: Page::Empty, heading: heading.into(), what: None, list: None };
         if let Some(b) = self.before.borrow_mut().as_mut() { *b = (empty, vec![]) }
         else if !matches!(self.window.get_page(), Page::Settings | Page::Competitions | Page::Old | Page::Show) { self.window.set_page(Page::Empty) }
         else { *self.back.borrow_mut() = vec![empty] }

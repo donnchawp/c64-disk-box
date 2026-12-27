@@ -982,6 +982,30 @@ fn more_from_a_year_and_every_version_lead_back_to_the_disk() {
 }
 
 #[test]
+fn going_back_from_a_group_returns_to_the_list_it_was_clicked_in() {
+    on_stage(|s| {
+        let w = with_old_things();
+        let v = at_old_disks(s, &w);
+        v.window.invoke_make_old(1988);
+        s.until("a disk", || shown(&v).len() == 6 && v.window.get_page() == Page::Mixed);
+        v.window.invoke_open_box_page();
+        v.window.invoke_set_group_kind(1);
+        let names = || v.window.get_group_lines().iter().map(|l| l.tile.name.to_string()).collect::<Vec<_>>();
+        s.until("the year's demos", || names().len() == 9);
+        let (year, group) = (names(), v.window.get_group_lines().iter().next().unwrap().tile.group);
+        let heading = v.window.get_group_heading();
+        v.window.global::<Do>().invoke_open_group(group.clone());
+        s.until("the group's releases", || !names().is_empty() && v.window.get_group_lines().iter().all(|l| l.tile.group == group));
+        assert_eq!((v.window.get_group_heading(), v.window.get_group_kind()), (group, 0));
+        v.window.invoke_back();
+        s.until("the year again", || names() == year);
+        assert_eq!((v.window.get_group_heading(), v.window.get_group_kind()), (heading, 1));
+        v.window.invoke_back();
+        assert_eq!(v.window.get_page(), Page::Mixed);
+    })
+}
+
+#[test]
 fn old_disks_are_on_the_shelf_after_a_restart() {
     on_stage(|s| {
         let w = with_old_things();
