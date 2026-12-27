@@ -1,5 +1,5 @@
 //! A searchable list of everything in the library. It can always be made again, so it has its own file.
-use crate::{dates::title, discs::title_key, folders::{is_top, short, Copy}, model::{Entry, Kind, Release}, old::{Game, OfYear}, party::{competition, holds_parties, repair, series, spot}, store::version_number, titles::sources};
+use crate::{intros, dates::title, discs::title_key, folders::{is_top, short, Copy}, model::{Entry, Kind, Release}, old::{Game, OfYear}, party::{competition, holds_parties, repair, series, spot}, store::version_number, titles::sources};
 use anyhow::{Context, Result};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OpenFlags, OptionalExtension};
 use std::{collections::{HashMap, HashSet}, fs, path::Path, time::Duration};
@@ -25,6 +25,8 @@ pub enum Query {
     Versions(String),
     /// Every version of a game, however its title is spelt.
     Title(String),
+    /// How many single intros there are.
+    Intros,
     /// The years an old disk can be made from.
     OldYears,
     /// Demos and games from a year, the best first.
@@ -93,7 +95,10 @@ impl Index {
         // Later additions don't need everything read again.
         c.execute_batch("CREATE TABLE IF NOT EXISTS tunes(collection TEXT, path TEXT, title TEXT, year INTEGER, maker TEXT, PRIMARY KEY(collection, path)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS dates(family TEXT PRIMARY KEY, title TEXT, year INTEGER, maker TEXT) WITHOUT ROWID;
-            CREATE INDEX IF NOT EXISTS dates_by_year ON dates(year);")?;
+            CREATE INDEX IF NOT EXISTS dates_by_year ON dates(year);
+            CREATE TABLE IF NOT EXISTS intros(collection TEXT, path TEXT, folder TEXT, grp TEXT, key TEXT, mark TEXT, PRIMARY KEY(collection, path)) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS intros_by_key ON intros(key);
+            CREATE INDEX IF NOT EXISTS intros_in ON intros(collection, folder);")?;
         if used { c.query_row("SELECT count(*) FROM sources", [], |_| Ok(()))?; return Ok(Index(c)) }
         c.execute_batch(&format!("BEGIN;
             CREATE TABLE IF NOT EXISTS sources(collection TEXT PRIMARY KEY, mark TEXT NOT NULL);
@@ -156,6 +161,8 @@ impl Index {
         let t = self.0.unchecked_transaction()?;
         empty(&t, collection)?;
         t.execute("DELETE FROM sources WHERE collection = ?", [collection])?;
+        t.execute("DELETE FROM intros WHERE collection = ?", [collection])?;
+        t.execute("DELETE FROM notes WHERE name = ?", [intros::note(collection)])?;
         Ok(t.commit()?)
     }
 
@@ -261,6 +268,7 @@ impl Index {
                 let (items, all_items) = self.items("r.kind = ?1 AND (r.family = ?2 OR r.family IN (SELECT family FROM dates WHERE title = ?3))", vec![(Kind::Game as i64).into(), family(Kind::Game, name).into(), title(name).into()], "0", None, usize::MAX, false)?;
                 Ok(Found { items, all_items, ..Default::default() })
             }
+            Query::Intros => Ok(Found { all_items: intros::count(self)?, ..Default::default() }),
             Query::OldYears => {
                 let years = self.0.prepare("SELECT year FROM releases WHERE kind = ? AND year > 0 GROUP BY year HAVING count(*) >= 3 ORDER BY year DESC")?.query_map([Kind::Demo as i64], |r| r.get(0))?.flatten().collect();
                 Ok(Found { years, ..Default::default() })

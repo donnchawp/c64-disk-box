@@ -112,6 +112,6 @@ fn safe(name: &str) -> String {
 }
 
 /// Tells one version of a disk from another (FNV-1a).
-fn fingerprint(b: &[u8]) -> String {
+pub(crate) fn fingerprint(b: &[u8]) -> String {
     format!("{}-{:016x}", b.len(), b.iter().fold(0xcbf29ce484222325u64, |h, x| (h ^ *x as u64).wrapping_mul(0x100000001b3)))
 }

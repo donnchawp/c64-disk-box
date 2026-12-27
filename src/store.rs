@@ -114,6 +114,8 @@ impl Store {
         self.0.borrow().execute("DELETE FROM kept WHERE space = ? AND key = ?", [space, key])?;
         Ok(())
     }
+    pub fn count(&self, space: &str) -> usize { self.0.borrow().query_row("SELECT count(*) FROM kept WHERE space = ?", [space], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize }
+    pub fn clear(&self, space: &str) -> Result<()> { self.0.borrow().execute("DELETE FROM kept WHERE space = ?", [space])?; Ok(()) }
     pub fn all<T: DeserializeOwned>(&self, space: &str) -> Vec<(String, T)> {
         let c = self.0.borrow();
         let mut q = match c.prepare("SELECT key, value FROM kept WHERE space = ? ORDER BY key") { Ok(q) => q, Err(_) => return vec![] };

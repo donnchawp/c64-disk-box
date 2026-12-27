@@ -241,3 +241,23 @@ fn a_memory_image_of_an_odd_size_is_made_up_to_one_vice_accepts() {
     std::fs::write(&image, vec![7; 512 * 1024]).unwrap();
     assert_eq!(fit_memory(&image, &work).unwrap(), (image, 512));
 }
+
+#[test]
+fn a_show_starts_programs_by_itself_whatever_the_setup() {
+    let s = Setup { config: Some("/my/ar.ini".into()), cartridge: Some("/my/ar6.crt".into()), ..Default::default() };
+    let a: Vec<String> = show_arguments(&Start { setup: &s, file: Path::new("/x/1.prg"), port: 6510, standard: Path::new("/app/standard.ini"), flip_list: None, memory: None }).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert!(has(&a, &["-config", "/my/ar.ini"]) && has(&a, &["-autostartprgmode", "1"]) && has(&a, &["+cart"]) && has(&a, &["-jamaction", "1"]) && !has(&a, &["-cartcrt"]), "{a:?}");
+}
+
+#[test]
+fn the_next_program_is_started_in_the_same_vice() {
+    let (m, h) = fake_monitor("");
+    m.autostart(Path::new("/x/C64 Disk Box/2.prg")).unwrap();
+    assert_eq!(h.join().unwrap(), "autostart \"/x/C64 Disk Box/2.prg\"\nx\n");
+}
+
+#[test]
+fn a_vice_that_says_nothing_has_not_started_the_next_program() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    assert!(Monitor(l.local_addr().unwrap().port()).autostart(Path::new("/x/2.prg")).is_err());
+}

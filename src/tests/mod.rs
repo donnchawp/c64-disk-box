@@ -4,6 +4,7 @@ mod discs;
 mod folders;
 mod index;
 mod indexer;
+mod intros;
 mod library;
 mod note;
 mod old;

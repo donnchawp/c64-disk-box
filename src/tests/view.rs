@@ -949,3 +949,147 @@ fn failing_to_make_a_disk_leaves_the_running_game_its_buttons() {
         assert!(!v.window.get_playing());
     })
 }
+
+/// VICE that answers its monitor, and writes down how it was started and what it was asked.
+const LISTENS: &str = r#"#!/usr/bin/perl
+use IO::Socket::INET; use IO::Handle;
+open(my $log, ">>", "$0.log"); $log->autoflush(1);
+print $log "started @ARGV\n";
+my ($port) = "@ARGV" =~ /127\.0\.0\.1:(\d+)/;
+my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $port, Listen => 5, ReuseAddr => 1) or die;
+while (my $c = $s->accept) { $c->autoflush(1); while (<$c>) { print $log $_; print $c "(C:\$e5cf) "; last if /^x$/ } close $c }
+"#;
+/// Six intros by six groups.
+fn at_the_show(s: &Stage, w: &World, seconds: u64) -> Rc<View> {
+    fs::write(w.at("home/.assembly64/persistent/artifacts.json"), r#"[{"name":"CSDB-games","absoluteInstallationPath":"Games"},{"name":"CSDB-intros","absoluteInstallationPath":"Intros"}]"#).unwrap();
+    for n in 0..6 { fs::create_dir_all(w.at(&format!("lib/Intros/G/Group {n}"))).unwrap(); fs::write(w.at(&format!("lib/Intros/G/Group {n}/i{n}.prg")), format!("intro {n}")).unwrap() }
+    fs::write(w.at("vice/x64sc"), LISTENS).unwrap();
+    w.store().put("settings", "show seconds", &seconds).unwrap();
+    let v = w.open(Csdb::default());
+    s.until("the box", || v.window.get_boxes().iter().any(|b| b.opens == 3));
+    s.until("all of them", || v.window.get_show_summary().starts_with("6 intros"));
+    v.window.invoke_open_show();
+    v
+}
+fn watched(v: &View) -> Vec<String> { v.window.get_watched_lines().iter().map(|l| l.tile.name.to_string()).collect() }
+fn said_to_vice(w: &World, what: &str) -> usize { fs::read_to_string(w.at("vice/x64sc.log")).unwrap_or_default().lines().filter(|l| l.starts_with(what)).count() }
+
+#[test]
+fn a_show_goes_on_by_itself_in_one_vice() {
+    on_stage(|s| {
+        let w = World::new();
+        let v = at_the_show(s, &w, 1);
+        v.window.invoke_play_show();
+        s.until("three intros", || watched(&v).len() == 3);
+        assert_eq!((said_to_vice(&w, "started"), said_to_vice(&w, "autostart")), (1, 2));
+        // It carries on behind another page.
+        v.window.invoke_open_settings();
+        s.until("another", || watched(&v).len() > 3);
+        assert!(v.window.get_showing() && v.window.get_page() == Page::Settings);
+        v.window.invoke_close_vice();
+        assert!(!v.window.get_showing() && v.window.get_status().is_empty());
+        let had = watched(&v).len();
+        s.run(1500);
+        assert_eq!(watched(&v).len(), had);
+        // What has been seen is remembered, so the next show has something else.
+        let seen = watched(&v);
+        drop(v);
+        let v = at_the_show(s, &w, 60);
+        assert_eq!(v.window.get_show_time(), "60 seconds");
+        v.window.invoke_play_show();
+        s.until("an intro", || watched(&v).len() == 1);
+        assert!(!seen.contains(&watched(&v)[0]));
+        v.close();
+    })
+}
+
+#[test]
+fn staying_keeps_an_intro_until_next() {
+    on_stage(|s| {
+        let w = World::new();
+        let v = at_the_show(s, &w, 1);
+        v.window.invoke_play_show();
+        s.until("an intro", || watched(&v).len() == 1);
+        v.window.invoke_stay();
+        s.run(1600);
+        assert_eq!(watched(&v).len(), 1);
+        // Clicking twice goes on by one.
+        w.store().put("settings", "show seconds", &60).unwrap();
+        v.window.invoke_next_intro();
+        v.window.invoke_next_intro();
+        s.until("the next", || watched(&v).len() == 2);
+        s.run(700);
+        assert!(watched(&v).len() == 2 && !v.window.get_staying());
+        // Asked for while one is on its way, it is that one that stays.
+        v.window.invoke_next_intro();
+        v.window.invoke_stay();
+        s.until("another", || watched(&v).len() == 3);
+        assert!(v.window.get_staying());
+        v.close();
+    })
+}
+
+#[test]
+fn running_something_else_ends_the_show() {
+    on_stage(|s| {
+        let w = World::new();
+        let v = at_the_show(s, &w, 1);
+        v.window.invoke_play_show();
+        s.until("two intros", || watched(&v).len() == 2);
+        // One that was missed is starred, and run by itself.
+        let missed = v.window.get_watched_lines().row_data(1).unwrap().tile;
+        v.window.global::<Do>().invoke_star(missed.key.clone());
+        assert!(v.window.get_watched_lines().row_data(1).unwrap().tile.starred);
+        v.window.global::<Do>().invoke_run(missed.key);
+        assert!(!v.window.get_showing() && v.window.get_playing());
+        assert_eq!(v.window.get_status(), missed.name);
+        s.run(1500);
+        assert_eq!((watched(&v).len(), said_to_vice(&w, "started")), (2, 2));
+        let log = fs::read_to_string(w.at("vice/x64sc.log")).unwrap();
+        assert!(log.lines().rfind(|l| l.starts_with("started")).unwrap().contains(&format!("{}.prg", missed.name)), "{log}");
+        v.close();
+    })
+}
+
+#[test]
+fn closing_vices_window_ends_the_show() {
+    on_stage(|s| {
+        let w = World::new();
+        fs::create_dir_all(w.at("vice")).unwrap();
+        let v = at_the_show(s, &w, 60);
+        fs::write(w.at("vice/x64sc"), "#!/bin/sh\nsleep 1\n").unwrap();
+        v.window.invoke_play_show();
+        s.until("an intro", || v.window.get_showing() && watched(&v).len() == 1);
+        s.until("the end", || !v.window.get_showing());
+        assert!(!v.window.get_playing());
+    })
+}
+
+#[test]
+fn unplugging_the_drive_ends_the_show_and_says_why() {
+    on_stage(|s| {
+        let w = World::new();
+        let v = at_the_show(s, &w, 60);
+        v.window.invoke_play_show();
+        s.until("an intro", || watched(&v).len() == 1);
+        fs::rename(w.at("lib"), w.at("away")).unwrap();
+        v.window.invoke_next_intro();
+        s.until("the end", || !v.window.get_showing());
+        assert!(v.window.get_status().contains("drive") && !v.window.get_playing());
+    })
+}
+
+#[test]
+fn next_waits_for_a_vice_that_is_still_starting() {
+    on_stage(|s| {
+        let w = World::new();
+        let v = at_the_show(s, &w, 60);
+        fs::write(w.at("vice/x64sc"), LISTENS.replace("use IO::Socket::INET; use IO::Handle;", "use IO::Socket::INET; use IO::Handle; sleep 3;")).unwrap();
+        v.window.invoke_play_show();
+        s.until("an intro", || watched(&v).len() == 1);
+        v.window.invoke_next_intro();
+        s.until("the next", || watched(&v).len() == 2);
+        assert!(v.window.get_showing());
+        v.close();
+    })
+}

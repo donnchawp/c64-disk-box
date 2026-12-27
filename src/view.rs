@@ -1,5 +1,5 @@
 //! The window: shows what the store knows and passes slow work to the worker.
-use crate::{capture::day, csdb::{all_remembered, contact, known_event, linked, page, search_page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, index::{plain, Competition, Found, Group, Item, Query, MOST}, indexer::{self, Reader, Report, Search, Shared, Tell}, library::{self, Library}, model::*, note, party::{competition, Entrant}, place::{self, Place}, saves, shelf::{self, OldDisk, What}, sides::{is_disk, sides}, store::Store, titles::{self, named_by_csdb, place_of, Job, Titled}, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News, Party}};
+use crate::{capture::day, intros, csdb::{all_remembered, contact, known_event, linked, page, search_page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, index::{plain, Competition, Found, Group, Item, Query, MOST}, indexer::{self, Reader, Report, Search, Shared, Tell}, library::{self, Library}, model::*, note, party::{competition, Entrant}, place::{self, Place}, saves, shelf::{self, OldDisk, What}, sides::{is_disk, sides}, store::Store, titles::{self, named_by_csdb, place_of, Job, Titled}, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News, Party}};
 use anyhow::{Context, Result};
 use slint::{ComponentHandle, Image, Model, ModelNotify, ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, rc::{Rc, Weak}, sync::{atomic::{AtomicU16, Ordering}, mpsc::{channel, Sender}, Arc, PoisonError}, time::{Duration, Instant, SystemTime}};
@@ -8,6 +8,8 @@ use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Pat
 mod ui { slint::include_modules!(); }
 pub use ui::{App as Window, Do, Page};
 use ui::{Disk, DiskBox, FileRow, KindRow, Line, Row, SetupRow, Tile, YearLink};
+
+mod show;
 
 /// Pictures kept in memory; the rest are read again when needed.
 const PICTURES: usize = 80;
@@ -89,6 +91,14 @@ pub struct View {
     has_competitions: Cell<bool>,
     /// Games are being given their years.
     dating: Cell<bool>,
+    show: RefCell<Option<show::Show>>,
+    /// How many shows there have been.
+    shows: Cell<u64>,
+    /// How many intros there are, and whether more are being looked for.
+    intros: Cell<usize>,
+    finding: Cell<bool>,
+    watched: RefCell<Vec<Release>>,
+    in_watched: Rc<Lines>,
     in_old: Rc<Lines>,
     /// Years that an old disk can be made from, newest first.
     old_years: RefCell<Vec<i32>>,
@@ -236,6 +246,7 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
         running: RefCell::default(), port: Arc::default(), order: RefCell::default(), ordering: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), missing: RefCell::default(),
         search, reader, shared, in_found: Lines::new(Page::Found, me), in_group: Lines::new(Page::Group, me),
         looking: RefCell::default(), group: RefCell::default(), family: RefCell::default(), before: RefCell::default(), typed: Cell::default(), fresh: Cell::default(), fresh_group: Cell::default(), reading: Cell::default(),
+        show: RefCell::default(), shows: Cell::default(), intros: Cell::default(), finding: Cell::default(), watched: RefCell::default(), in_watched: Lines::new(Page::Show, me),
         dating: Cell::default(), in_old: Lines::new(Page::Old, me), old_years: RefCell::default(),
         in_years: Lines::new(Page::Competitions, me), year: Cell::default(), of_year: RefCell::default(), has_competitions: Cell::default(), unfolded: Cell::default(), all_matches: Cell::default(),
         titles, job: Cell::default(), titled: RefCell::default(), unsure: RefCell::default(), opening: Cell::default(), store,
@@ -247,6 +258,7 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
     if let Err(e) = saves::settle(&v.store, &v.place.borrow()) { v.say(&e.to_string()) }
     v.show_setups();
     v.draw_old();
+    v.prepare_show_page();
     v.show_shelf("");
     match v.newest() {
         Some(n) => v.show(n),
@@ -259,6 +271,7 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
     std::thread::spawn(move || titles::run(jobs, |n, t| tell(move |v| v.title(n, t))));
     v.ask_for(Query::Year(0));
     v.ask_for(Query::OldYears);
+    v.ask_for(Query::Intros);
     Ok(v)
 }
 
@@ -302,6 +315,11 @@ impl View {
         on!(on_open_old, |v| v.open_old());
         on!(on_make_old, |v, year| v.make_old(year));
         on!(on_surprise, |v| v.surprise());
+        on!(on_open_show, |v| v.open_show());
+        on!(on_play_show, |v| v.play_show());
+        on!(on_next_intro, |v| v.next_intro());
+        on!(on_stay, |v| v.stay());
+        on!(on_set_show_time, |v, t| v.set_show_time(&t));
         on!(on_open, |v, id| if let Ok(what) = serde_json::from_str(&id) { v.show(what) });
         on!(on_visit_party, |v| {
             let id = match &*v.what.borrow() { Some(What::Party { year, name, .. }) => v.on_csdb(*year, name), _ => None };
@@ -380,6 +398,7 @@ impl View {
         w.set_group_lines(self.in_group.clone().into());
         w.set_year_lines(self.in_years.clone().into());
         w.set_old_lines(self.in_old.clone().into());
+        w.set_watched_lines(self.in_watched.clone().into());
         w.set_email(contact(&self.store).unwrap_or_default().into());
     }
 
@@ -398,7 +417,10 @@ impl View {
         // Tiles still waiting for a picture ask again now and then.
         let again = Timer::default();
         again.start(TimerMode::Repeated, ASK_AGAIN + Duration::from_secs(5), move || if let Some(v) = me.upgrade() { v.redraw(|r| v.detail(r).is_none_or(|d| d.image_url.is_some())) });
-        *self.timers.borrow_mut() = vec![quit, looks, again];
+        let me = self.me.clone();
+        let show = Timer::default();
+        show.start(TimerMode::Repeated, Duration::from_millis(250), move || if let Some(v) = me.upgrade() { v.tick() });
+        *self.timers.borrow_mut() = vec![quit, looks, again, show];
     }
 
     fn news(&self, n: News) {
@@ -457,7 +479,7 @@ impl View {
                         *self.looking.borrow_mut() = looking;
                         self.window.set_page(page)
                     }
-                    else if matches!(page, Page::Settings | Page::Competitions | Page::Old) { self.go(page) }
+                    else if matches!(page, Page::Settings | Page::Competitions | Page::Old | Page::Show) { self.go(page) }
                 }
             }
             News::Looked(key) => {
@@ -574,12 +596,14 @@ impl View {
         let w = &self.window;
         match r {
             Report::Reading(now) => { self.reading.set(now); self.draw_year(); self.draw_old(); self.search_again() }
+            Report::Intros { finding } => { self.finding.set(finding); self.ask_for(Query::Intros) }
             Report::Dating(on) => { self.dating.set(on); self.draw_old() }
             Report::Changed(moved) => {
                 self.adopt(moved);
                 self.show_shelf_again();
                 self.ask_for(Query::Year(self.year.get()));
                 self.ask_for(Query::OldYears);
+                self.ask_for(Query::Intros);
                 self.find_titles_again();
                 self.search_again()
             }
@@ -615,6 +639,11 @@ impl View {
                 }
                 Query::Series { year, name } if matches!(&*self.what.borrow(), Some(What::Party { year: y, name: n, .. }) if (y, n) == (year, name)) => {
                     w.set_other_years(list(f.competitions.into_iter().map(|c| YearLink { text: c.year.to_string().into(), name: c.name.as_str().into(), id: id_of(&What::Party { year: c.year, name: c.name, version: None }) }).collect()))
+                }
+                Query::Intros => {
+                    let had = self.intros.replace(f.all_items);
+                    self.draw_show();
+                    if (had == 0) != (f.all_items == 0) { self.show_shelf_again() }
                 }
                 Query::OldYears => {
                     let years: Vec<SharedString> = f.years.iter().map(|y| y.to_string().into()).collect();
@@ -949,7 +978,7 @@ impl View {
         }
         w.set_heading(step.heading);
         w.set_page(step.page);
-        if matches!(step.page, Page::Competitions | Page::Old) { w.set_selected("".into()) }
+        if matches!(step.page, Page::Competitions | Page::Old | Page::Show) { w.set_selected("".into()) }
         self.redraw(|_| true)
     }
     fn say_empty(&self, heading: &str, summary: &str) {
@@ -957,7 +986,7 @@ impl View {
         self.window.set_summary(summary.into());
         let empty = Step { page: Page::Empty, heading: heading.into(), what: None };
         if let Some(b) = self.before.borrow_mut().as_mut() { *b = (empty, vec![]) }
-        else if !matches!(self.window.get_page(), Page::Settings | Page::Competitions | Page::Old) { self.window.set_page(Page::Empty) }
+        else if !matches!(self.window.get_page(), Page::Settings | Page::Competitions | Page::Old | Page::Show) { self.window.set_page(Page::Empty) }
         else { *self.back.borrow_mut() = vec![empty] }
     }
 
@@ -969,6 +998,7 @@ impl View {
             name: b.name.into(), opens: 0,
             disks: list(b.disks.into_iter().map(|d| Disk { id: id_of(&d.what), title: d.title.into(), subtitle: d.subtitle.into(), look: match d.what { What::Mixed(_) => 0, What::Party { .. } => 1, _ => 2 } }).collect()),
         }).collect();
+        if self.intros.get() > 0 { boxes.insert(after, DiskBox { name: "Intro show".into(), opens: 3, disks: ModelRc::default() }) }
         if !self.old_years.borrow().is_empty() || self.in_old.row_count() > 0 { boxes.insert(after, DiskBox { name: "Old disks".into(), opens: 2, disks: ModelRc::default() }) }
         if self.has_competitions.get() { boxes.insert(after, DiskBox { name: "All competitions".into(), opens: 1, disks: ModelRc::default() }) }
         self.window.set_boxes(list(boxes))
@@ -1123,7 +1153,8 @@ impl View {
     fn redraw(&self, about: impl Fn(&Release) -> bool) {
         if self.picks.borrow().iter().any(|c| c.releases.iter().any(&about)) { self.draw_picks() }
         for r in [&self.in_box, &self.in_party, &self.versions] { r.refresh(&about) }
-        for l in [&self.in_found, &self.in_group] { l.refresh(|s| matches!(s, Shown::Item(i) if about(&i.release))) }
+        for l in [&self.in_found, &self.in_group, &self.in_watched] { l.refresh(|s| matches!(s, Shown::Item(i) if about(&i.release))) }
+        self.draw_show()
     }
 
     // Stars and hearts
@@ -1191,6 +1222,7 @@ impl View {
         let old = self.running.borrow_mut().take().and_then(|r| r.vice);
         // Waits for VICE, so that its disks are complete before they are used again.
         drop(old);
+        if self.show.borrow_mut().take().is_some() { self.draw_show() }
         self.say("");
         if let Err(e) = saves::settle(&self.store, &self.place.borrow()) { self.say(&e.to_string()) }
     }
@@ -1217,6 +1249,12 @@ impl View {
         let Some(r) = self.known.borrow().get(key).cloned() else { return };
         self.stop();
         if !self.connected() { return self.say("Connect the drive with your Assembly64 library to run this.") }
+        // An update may have given its file another number.
+        let r = if intros::is_intro(key) {
+            let now = self.library.borrow().as_ref().and_then(|l| intros::as_it_was(&self.place.borrow().index(), l, &r));
+            let Some(now) = now else { return self.say(&format!("{} isn't in your Assembly64 library any more.", r.name)) };
+            now
+        } else { r };
         let Some(bin) = self.vice.borrow().clone() else { return self.say("Choose where VICE is in Settings to run this.") };
         let all = self.library.borrow().as_ref().map(|l| l.files(&r)).unwrap_or_default();
         let disks = self.disks_of(&r, &all);

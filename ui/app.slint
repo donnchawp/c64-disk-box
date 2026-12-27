@@ -4,7 +4,7 @@ export { Do }
 export struct SetupRow { name: string, about: string, fixed: bool }
 export struct KindRow { kind: string, setup: string }
 export struct FileRow { name: string, disk: int }
-export enum Page { mixed, box, tiles, versions, settings, disks, empty, found, group, competitions, old }
+export enum Page { mixed, box, tiles, versions, settings, disks, empty, found, group, competitions, old, show }
 
 component Chip inherits Rectangle {
     in property <string> text; in property <bool> on; callback clicked;
@@ -152,6 +152,20 @@ export component App inherits Window {
     in property <string> old-summary;
     in property <[Line]> old-lines;
     callback open-old();
+    /// The show is on, and is keeping to one intro.
+    in property <bool> showing;
+    in property <bool> staying;
+    in property <Tile> show-now;
+    in property <string> show-left;
+    in property <string> show-summary;
+    in property <[string]> show-times;
+    in-out property <string> show-time;
+    in property <[Line]> watched-lines;
+    callback open-show();
+    callback play-show();
+    callback next-intro();
+    callback stay();
+    callback set-show-time(string);
     callback make-old(int);
     callback surprise();
     callback set-year(int);
@@ -199,8 +213,8 @@ export component App inherits Window {
                     shelf := VerticalLayout {
                         alignment: start; spacing: 2px;
                         for b in boxes: BoxView {
-                            box: b; open: b.opens == 1 ? page == Page.competitions : b.opens == 2 ? page == Page.old : b.name == root.open-box; selected: root.selected;
-                            toggle => { if (b.opens == 1) { root.open-competitions(); } else if (b.opens == 2) { root.open-old(); } else { root.open-box = root.open-box == b.name ? "" : b.name; } }
+                            box: b; open: b.opens == 1 ? page == Page.competitions : b.opens == 2 ? page == Page.old : b.opens == 3 ? page == Page.show : b.name == root.open-box; selected: root.selected;
+                            toggle => { if (b.opens == 1) { root.open-competitions(); } else if (b.opens == 2) { root.open-old(); } else if (b.opens == 3) { root.open-show(); } else { root.open-box = root.open-box == b.name ? "" : b.name; } }
                             pick(id) => { root.open(id); }
                         }
                     }
@@ -366,6 +380,33 @@ export component App inherits Window {
                     }
                     Lines { lines: old-lines; }
                 }
+                VerticalLayout {
+                    visible: page == Page.show; width: 100%; height: 100%;
+                    VerticalLayout {
+                        padding: 32px; padding-bottom: 10px; spacing: 12px; vertical-stretch: 0;
+                        Heading { text: "Intro show"; }
+                        Plain { text: show-summary; }
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            Btn { text: showing ? "Stop" : "Play"; clicked => { if (showing) { root.close-vice(); } else { root.play-show(); } } }
+                            if showing: Btn { strong: false; text: "Next"; clicked => { root.next-intro(); } }
+                            if showing: Btn { strong: false; on: staying; text: "Stay"; clicked => { root.stay(); } }
+                            Rectangle { width: 12px; }
+                            Text { text: "Show each for"; color: C.quiet; font-size: 14px; vertical-alignment: center; }
+                            ComboBox { width: 130px; model: show-times; current-value <=> root.show-time; selected(t) => { root.set-show-time(t); } }
+                        }
+                        if showing: HorizontalLayout {
+                            spacing: 8px; alignment: start; height: 34px;
+                            Text { text: show-now.group != "" ? show-now.group : show-now.name; color: C.ink; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+                            if show-now.key != "": VerticalLayout { alignment: center; Mark { shape: "★"; on: show-now.starred; label: "Star this intro"; tip: show-now.starred ? "Remove from Favourites" : "Keep in Favourites"; lit: #d9a400; clicked => { Do.star(show-now.key); } } }
+                            if show-now.group != "": VerticalLayout { alignment: center; Mark { shape: "♥"; on: show-now.liked; label: "Like this group"; tip: show-now.liked ? "Stop following this group" : "Follow this group"; lit: #c0392b; clicked => { Do.like(show-now.group); } } }
+                            if show-now.group != "": Text { text: show-now.name; color: C.quiet; font-size: 14px; vertical-alignment: center; }
+                            Text { text: show-left; color: C.quiet; font-size: 14px; vertical-alignment: center; }
+                        }
+                        if watched-lines.length > 0: Head2 { text: "Just watched"; }
+                    }
+                    Lines { lines: watched-lines; }
+                }
                 if page == Page.empty: VerticalLayout {
                     padding: 60px; spacing: 14px; alignment: center;
                     Heading { text: heading; horizontal-alignment: center; }
@@ -439,7 +480,8 @@ export component App inherits Window {
                     if playing && memory.length > 1: VerticalLayout { alignment: center; BarMenu { items: memory; current: memory-name; chosen(i) => { root.play-memory(i); } } }
                     if playing && can-fix: VerticalLayout { alignment: center; Chip { text: "Fix disks"; clicked => { root.fix-disks(); } } }
                     if playing && setup != "": VerticalLayout { alignment: center; BarMenu { width: 150px; items: Do.setups; current: setup; chosen(i) => { root.play-setup(Do.setups[i]); } } }
-                    VerticalLayout { alignment: center; Chip { text: playing ? "Close VICE" : "OK"; clicked => { root.close-vice(); } } }
+                    if showing: VerticalLayout { alignment: center; Chip { text: "Next"; clicked => { root.next-intro(); } } }
+                    VerticalLayout { alignment: center; Chip { text: showing ? "Stop" : playing ? "Close VICE" : "OK"; clicked => { root.close-vice(); } } }
                 }
             }
         }

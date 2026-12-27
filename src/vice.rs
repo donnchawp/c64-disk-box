@@ -71,6 +71,14 @@ pub fn arguments(s: &Start) -> Vec<OsString> {
     a
 }
 
+/// For programs that run one after another. A cartridge would stop them from starting by themselves, one that is put straight into memory starts soonest, and one that crashes mustn't make VICE ask what to do.
+pub fn show_arguments(s: &Start) -> Vec<OsString> {
+    let setup = Setup { cartridge: None, ..s.setup.clone() };
+    let mut a = arguments(&Start { setup: &setup, flip_list: None, memory: None, ..*s });
+    a.extend(["-autostartprgmode", "1", "+cart", "-jamaction", "1"].map(OsString::from));
+    a
+}
+
 /// An image of a memory expansion and the size to give VICE, in KB. VICE refuses one that doesn't fill the expansion, so that gets a longer copy.
 pub fn fit_memory(image: &Path, dir: &Path) -> Result<(PathBuf, u32)> {
     let length = image.metadata().with_context(|| format!("can't read {}", image.display()))?.len();
@@ -112,9 +120,12 @@ impl Monitor {
         Ok(reply + &prompt(&mut s))
     }
     pub fn insert(&self, disk: &Path) -> Result<()> {
-        let name = disk.to_str().context("VICE can't read this file name")?;
-        if name.contains(['"', '\n']) { bail!("VICE can't swap to a file with a quotation mark in its name") }
-        self.ask(&format!("attach \"{name}\" 8")).map(drop)
+        self.ask(&format!("attach {} 8", quoted(disk)?)).map(drop)
+    }
+    /// Resets the C64 and runs another program.
+    pub fn autostart(&self, program: &Path) -> Result<()> {
+        if !self.ask(&format!("autostart {}", quoted(program)?))?.contains("(C:$") { bail!("VICE isn't answering") }
+        Ok(())
     }
     /// VICE only finishes writing a save when the disk comes out.
     pub fn eject(&self) -> Result<()> { self.ask("detach 8").map(drop) }
@@ -124,6 +135,12 @@ impl Monitor {
         Ok(screen.rsplit_once("loading").is_some_and(|(_, after)| after.contains("ready.")))
     }
     pub fn type_run(&self) -> Result<()> { self.ask("keybuf run\\x0d").map(drop) }
+}
+
+fn quoted(file: &Path) -> Result<String> {
+    let name = file.to_str().context("VICE can't read this file name")?;
+    if name.contains(['"', '\n']) { bail!("VICE can't change to a file with a quotation mark in its name or folder") }
+    Ok(format!("\"{name}\""))
 }
 
 /// Such as "(C:$e5cf) ". A bracket alone won't do: screens have those too.
@@ -159,7 +176,10 @@ pub struct Vice { child: Child, pub port: u16 }
 impl Vice {
     /// Only if a newer VICE hasn't taken its place.
     fn forget(&self) { let _ = RUNNING.compare_exchange(self.child.id() as i32, 0, Ordering::SeqCst, Ordering::SeqCst); }
-    pub fn start(bin: &Path, setup: &Setup, file: &Path, sides: &[PathBuf], memory: Option<&Path>, dir: &Path) -> Result<Vice> {
+    pub fn start(bin: &Path, setup: &Setup, file: &Path, sides: &[PathBuf], memory: Option<&Path>, dir: &Path) -> Result<Vice> { Vice::launch(bin, setup, file, sides, memory, dir, arguments) }
+    /// With the first program of a show.
+    pub fn start_show(bin: &Path, setup: &Setup, file: &Path, dir: &Path) -> Result<Vice> { Vice::launch(bin, &Setup { cartridge: None, ..setup.clone() }, file, &[], None, dir, show_arguments) }
+    fn launch(bin: &Path, setup: &Setup, file: &Path, sides: &[PathBuf], memory: Option<&Path>, dir: &Path, arguments: fn(&Start) -> Vec<OsString>) -> Result<Vice> {
         let (standard, flips) = (dir.join("standard.ini"), dir.join("disks.vfl"));
         fs::create_dir_all(dir)?;
         fs::write(&standard, STANDARD)?;

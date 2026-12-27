@@ -10,7 +10,7 @@ export struct Row { header: string, tiles: [Tile] }
 // One line of a list: a heading, a competition, a way to see more, a group or a release.
 export struct Line { header: string, party: string, title: string, more: string, group: string, count: string, liked: bool, kind: string, tile: Tile }
 export struct Disk { id: string, title: string, subtitle: string, look: int }
-// One that opens has a page instead of disks: 1 for competitions, 2 for old disks.
+// One that opens has a page instead of disks: 1 for competitions, 2 for old disks, 3 for the intro show.
 export struct DiskBox { name: string, opens: int, disks: [Disk] }
 export struct YearLink { text: string, name: string, id: string }
 
