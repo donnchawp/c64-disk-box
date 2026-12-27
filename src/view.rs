@@ -90,6 +90,8 @@ pub struct View {
     /// The year on the competitions page, or 0 for the newest, and what was found for it.
     year: Cell<i32>,
     of_year: RefCell<Vec<Competition>>,
+    /// The competitions that the latest update brought entries for.
+    newly: RefCell<Vec<String>>,
     has_competitions: Cell<bool>,
     /// Games are being given their years.
     dating: Cell<bool>,
@@ -186,7 +188,7 @@ impl Model for Lines {
             Shown::Party(c) => {
                 let what = What::Party { year: c.year, name: c.name.clone(), version: None };
                 let kinds = c.kinds.iter().map(|k| k.label()).collect::<Vec<_>>().join(", ");
-                Line { party: id_of(&what), title: c.name.as_str().into(), count: entries(c.entries).into(), kind: kinds.into(), liked: shelf::starred(&v.store, &what), ..Default::default() }
+                Line { party: id_of(&what), title: c.name.as_str().into(), fresh: v.newly.borrow().contains(&competition(c.year, &c.name)), count: entries(c.entries).into(), kind: kinds.into(), liked: shelf::starred(&v.store, &what), ..Default::default() }
             }
             Shown::Old(year, d) => Line {
                 party: id_of(&What::Old(*year)), title: year.to_string().into(), liked: shelf::starred(&v.store, &What::Old(*year)),
@@ -254,7 +256,7 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
         looking: RefCell::default(), group: RefCell::default(), family: RefCell::default(), before: RefCell::default(), typed: Cell::default(), fresh: Cell::default(), fresh_group: Cell::default(), reading: Cell::default(),
         show: RefCell::default(), shows: Cell::default(), intros: Cell::default(), finding: Cell::default(), watched: RefCell::default(), in_watched: Lines::new(Page::Show, me),
         dating: Cell::default(), in_old: Lines::new(Page::Old, me), old_years: RefCell::default(),
-        in_years: Lines::new(Page::Competitions, me), year: Cell::default(), of_year: RefCell::default(), has_competitions: Cell::default(), unfolded: Cell::default(), all_matches: Cell::default(),
+        in_years: Lines::new(Page::Competitions, me), year: Cell::default(), of_year: RefCell::default(), newly: RefCell::default(), has_competitions: Cell::default(), unfolded: Cell::default(), all_matches: Cell::default(),
         titles, job: Cell::default(), titled: RefCell::default(), unsure: RefCell::default(), opening: Cell::default(), store,
     });
     VIEW.with(|x| *x.borrow_mut() = Rc::downgrade(&v));
@@ -505,7 +507,7 @@ impl View {
                 let (all, new) = compos.iter().flat_map(|c| &c.1).fold((0, 0), |(a, n), e| (a + 1, n + e.new as usize));
                 self.remember(compos.iter().flat_map(|c| c.1.iter().map(|e| &e.release)));
                 self.window.set_summary(if !self.connected() { "Connect the drive with your Assembly64 library to see what was entered.".into() }
-                    else if updated { format!("{} in your library, {new} of them new in this update", entries(all)) } else { format!("{} in your library", entries(all)) }.into());
+                    else if updated { format!("{} in your library, {new} of them new in the latest update", entries(all)) } else { format!("{} in your library", entries(all)) }.into());
                 let unsure: Vec<Release> = compos.iter().flat_map(|c| &c.1).filter(|e| !e.listed).map(|e| e.release.clone()).collect();
                 let card = |e: Entrant| {
                     let mut r = e.release;
@@ -751,7 +753,7 @@ impl View {
     // Competitions
 
     /// The newest disk there is.
-    fn newest(&self) -> Option<What> { self.store.versions().into_iter().map(|v| v.0).find(|v| self.store.has("disc", v)).map(What::Mixed) }
+    fn newest(&self) -> Option<What> { shelf::latest(&self.store).map(|l| What::Mixed(l.0)) }
     /// CSDb's number for a competition.
     fn on_csdb(&self, year: i32, name: &str) -> Option<u32> { self.store.get("party", &competition(year, name)) }
 
@@ -790,7 +792,7 @@ impl View {
     }
     /// Opens a competition in front of this page.
     fn step_to(&self, what: What) {
-        let here = self.here();
+        let (here, what) = (self.here(), shelf::with_news(&self.store, what));
         if matches!(here.page, Page::Tiles | Page::Mixed) && here.what.as_ref() == Some(&what) { return }
         self.back.borrow_mut().push(here);
         self.open_disc(what);
@@ -1002,15 +1004,20 @@ impl View {
 
     fn show_shelf(&self, search: &str) {
         let boxes = shelf::boxes(&self.store, search);
-        let after = usize::from(boxes.first().is_some_and(|b| b.name == "Favourites"));
+        let newly = shelf::fresh(&self.store);
+        if self.newly.replace(newly.clone()) != newly { for l in [&self.in_found, &self.in_years] { l.refresh(|s| matches!(s, Shown::Party(_))) } }
+        let day = shelf::latest(&self.store).map(|l| shelf::pretty(&l.1)).unwrap_or_default();
+        // The year goes without saying.
+        let day = day.rsplit_once(' ').map(|d| d.0).unwrap_or_default();
         if !search.is_empty() { if let Some(b) = boxes.first() { self.window.set_open_box(b.name.as_str().into()) } }
         let mut boxes: Vec<DiskBox> = boxes.into_iter().map(|b| DiskBox {
-            name: b.name.into(), opens: 0,
+            date: if b.name == shelf::NEW { day.into() } else { Default::default() }, name: b.name.into(), opens: 0,
             disks: list(b.disks.into_iter().map(|d| Disk { id: id_of(&d.what), title: d.title.into(), subtitle: d.subtitle.into(), look: match d.what { What::Mixed(_) => 0, What::Party { .. } => 1, _ => 2 } }).collect()),
         }).collect();
-        if self.intros.get() > 0 { boxes.insert(after, DiskBox { name: "Intro show".into(), opens: 3, disks: ModelRc::default() }) }
-        if !self.old_years.borrow().is_empty() || self.in_old.row_count() > 0 { boxes.insert(after, DiskBox { name: "Old disks".into(), opens: 2, disks: ModelRc::default() }) }
-        if self.has_competitions.get() { boxes.insert(after, DiskBox { name: "All competitions".into(), opens: 1, disks: ModelRc::default() }) }
+        let mut page = |name: &str, opens| boxes.push(DiskBox { name: name.into(), opens, ..Default::default() });
+        if !self.old_years.borrow().is_empty() || self.in_old.row_count() > 0 { page("Disks", 2) }
+        if self.has_competitions.get() { page("Competitions", 1) }
+        if self.intros.get() > 0 { page("Intro show", 3) }
         self.window.set_boxes(list(boxes))
     }
     fn show_shelf_again(&self) { let t = self.window.get_shelf_search(); self.show_shelf(&t) }
@@ -1025,6 +1032,7 @@ impl View {
     }
     fn open_disc(&self, what: What) {
         let w = &self.window;
+        let what = shelf::with_news(&self.store, what);
         *self.what.borrow_mut() = Some(what.clone());
         self.titled.borrow_mut().clear();
         self.find_titles(vec![]);

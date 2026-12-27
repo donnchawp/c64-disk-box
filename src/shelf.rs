@@ -29,16 +29,30 @@ pub struct Disk { pub title: String, pub subtitle: String, pub what: What }
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiskBox { pub name: String, pub disks: Vec<Disk> }
 
+pub const NEW: &str = "What's new";
 pub const DISCS: &str = "starred disc";
 pub const RELEASES: &str = "starred release";
 pub const OLD: &str = "old disk";
 
-/// Favourites, then each year's mixed discs and competitions, newest first.
+/// The latest update that has its disk, and the day it was first seen.
+pub fn latest(s: &Store) -> Option<(String, String)> { s.versions().into_iter().find(|(v, _)| s.has("disc", v)) }
+/// The competitions it brought entries for.
+fn brought(s: &Store) -> Vec<(i32, String)> { latest(s).and_then(|(v, _)| s.get("competitions", &v)).unwrap_or_default() }
+/// The same, in a form that can be compared.
+pub fn fresh(s: &Store) -> Vec<String> { brought(s).iter().map(|(y, n)| competition(*y, n)).collect() }
+/// Opens a competition with what is new in it marked, wherever it was opened from.
+pub fn with_news(s: &Store, what: What) -> What {
+    let What::Party { year, name, .. } = what else { return what };
+    let version = latest(s).map(|l| l.0).filter(|_| fresh(s).contains(&competition(year, &name)));
+    What::Party { year, name, version }
+}
+
+/// Favourites, then what the latest update brought.
 pub fn boxes(s: &Store, search: &str) -> Vec<DiskBox> {
     let mut favourites: Vec<Disk> = s.all::<Kept>(DISCS).into_iter().map(|(key, k)| match k.what {
         What::Mixed(_) => Disk { title: k.title, subtitle: "Kept mixed disk".into(), what: What::Kept(key) },
         What::Old(_) => Disk { title: k.title, subtitle: "Kept old disk".into(), what: What::Kept(key) },
-        what => Disk { title: k.title, subtitle: "Competition".into(), what },
+        what => Disk { title: k.title, subtitle: "Competition".into(), what: with_news(s, what) },
     }).collect();
     let stars = s.all::<Release>(RELEASES).len();
     if stars > 0 {
@@ -46,18 +60,10 @@ pub fn boxes(s: &Store, search: &str) -> Vec<DiskBox> {
         favourites.insert(0, Disk { title: "My favourites".into(), subtitle, what: What::Favourites });
     }
     let mut out = vec![DiskBox { name: "Favourites".into(), disks: favourites }];
-    let mut put = |name: String, d: Disk| match out.iter_mut().find(|b| b.name == name) {
-        Some(b) => b.disks.push(d),
-        None => out.push(DiskBox { name, disks: vec![d] }),
-    };
-    for (version, seen) in s.versions() {
-        let year = seen.get(..4).unwrap_or("").to_string();
-        if s.get::<Disc>("disc", &version).is_some() {
-            put(format!("Mixed disks {year}"), Disk { title: pretty(&seen), subtitle: "Mixed disk".into(), what: What::Mixed(version.clone()) });
-        }
-        for (of, name) in s.get::<Vec<(i32, String)>>("competitions", &version).unwrap_or_default() {
-            put(format!("Competitions {year}"), Disk { title: name.clone(), subtitle: format!("Update of {}", pretty(&seen)), what: What::Party { year: of, name, version: Some(version.clone()) } });
-        }
+    if let Some((version, seen)) = latest(s) {
+        let mut disks = vec![Disk { title: "Mixed disk".into(), subtitle: pretty(&seen), what: What::Mixed(version.clone()) }];
+        disks.extend(brought(s).into_iter().map(|(year, name)| Disk { title: name.clone(), subtitle: "Competition".into(), what: What::Party { year, name, version: Some(version.clone()) } }));
+        out.push(DiskBox { name: NEW.into(), disks });
     }
     let wanted = search.trim().to_lowercase();
     for b in &mut out { b.disks.retain(|d| d.title.to_lowercase().contains(&wanted)) }
