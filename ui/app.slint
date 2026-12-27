@@ -434,6 +434,7 @@ export component App inherits Window {
                         HorizontalLayout { spacing: 12px; Btn { strong: false; text: "Back"; clicked => { root.back(); } } Heading { text: "Settings"; horizontal-stretch: 1; } }
                         Head2 { text: "CSDb"; }
                         Plain { text: "CSDb asks every program for an address where they can reach you. Use the one you registered with. It is sent only to csdb.dk. Without it, there are no screenshots, ratings or exact dates."; }
+                        Plain { text: "CSDb knows releases by number. If your library doesn't say what it is, the name and group are sent to Assembly64's server to find it. Nothing about you is sent."; }
                         HorizontalLayout { spacing: 8px; alignment: start; address := LineEdit { width: 300px; text: root.email; placeholder-text: "Your e-mail address"; accepted(t) => { root.save-email(t); } } Btn { text: "Save"; clicked => { root.save-email(address.text); } } Plain { text: email-message; vertical-alignment: center; } }
                         Rectangle { height: 6px; }
                         Head2 { text: "Which setup runs what"; }

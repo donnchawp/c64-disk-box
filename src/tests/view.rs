@@ -60,8 +60,9 @@ fn on_stage(scene: impl FnOnce(&Stage) + Send + 'static) {
 
 /// Answers like CSDb, and remembers what it was asked.
 #[derive(Clone, Default)]
-struct Csdb { asked: Arc<Mutex<Vec<String>>>, slow: u64, no_picture: bool }
+struct Csdb { asked: Arc<Mutex<Vec<String>>>, slow: u64, no_picture: bool, assembly: &'static str }
 impl Fetch for Csdb {
+    fn assembly(&self, _: &str) -> Result<Vec<u8>> { Ok(self.assembly.into()) }
     fn get(&self, url: &str, _: &str) -> Result<Vec<u8>> {
         self.asked.lock().unwrap().push(url.into());
         std::thread::sleep(Duration::from_millis(self.slow));
@@ -237,7 +238,7 @@ fn a_save_is_kept_when_vice_closes_and_used_next_time() {
         let key = shown(&v)[0].clone();
         let saved = || fs::read_dir(w.place().saves()).into_iter().flatten().flatten().filter_map(|e| fs::read_to_string(e.path().join("x side1.d64")).ok()).collect::<Vec<_>>();
         v.window.global::<Do>().invoke_run(key.as_str().into());
-        s.run(400);
+        s.until("VICE saves", || has_saved(&w));
         assert!(saved().is_empty());
         v.window.invoke_close_vice();
         assert_eq!(saved(), ["xsaved\n"]);
@@ -350,6 +351,31 @@ fn a_search_finds_things_in_the_library_and_runs_them() {
         assert_eq!(v.window.get_page(), Page::Group);
         v.window.invoke_back();
         assert_eq!((v.window.get_page(), found(&v).len()), (Page::Found, 4));
+        v.close();
+    })
+}
+
+#[test]
+fn a_release_from_the_library_gets_its_picture_and_keeps_its_star() {
+    on_stage(|s| {
+        let w = with_demos();
+        set_contact(&w.store(), "me@example.org").unwrap();
+        let csdb = || Csdb { assembly: r#"[{"id":"4711","name":"Fairlight Tribute","group":"Dane","year":0,"category":1}]"#, ..Default::default() };
+        let v = w.open(csdb());
+        let line = |v: &View| v.window.get_found_lines().iter().find(|l| l.tile.name == "Fairlight Tribute").map(|l| l.tile);
+        typed(&v, "fairlight");
+        s.until("the result", || line(&v).is_some());
+        let key = line(&v).unwrap().key;
+        v.window.global::<Do>().invoke_star(key.clone());
+        s.until("its picture", || line(&v).is_some_and(|t| t.has_image && t.on_csdb));
+        v.close();
+        drop(v);
+        // The number is remembered, and the star is still on the same thing.
+        let v = w.open(csdb());
+        typed(&v, "fairlight");
+        s.until("the result again", || line(&v).is_some());
+        let t = line(&v).unwrap();
+        assert!(t.key == key && t.starred && t.on_csdb);
         v.close();
     })
 }
@@ -514,7 +540,7 @@ fn an_entry_keeps_its_star_and_save_when_its_title_turns_up() {
         assert_eq!(tiles(&v)[2], "Group3");
         v.window.global::<Do>().invoke_star(entry.into());
         v.window.global::<Do>().invoke_run(entry.into());
-        s.run(500);
+        s.until("VICE saves", || has_saved(&w));
         fs::rename(w.at("held"), &nobody).unwrap();
         v.window.invoke_back();
         click(&v, "Zoo 2026");
@@ -526,7 +552,7 @@ fn an_entry_keeps_its_star_and_save_when_its_title_turns_up() {
         // The save made while it was changing is the one used next.
         v.window.invoke_close_vice();
         v.window.global::<Do>().invoke_run(tile.key);
-        s.run(500);
+        s.until("VICE saves", || has_saved(&w));
         v.window.invoke_close_vice();
         let saves: Vec<PathBuf> = walk(&w.place().saves());
         assert_eq!(saves.len(), 1, "{saves:?}");
@@ -557,6 +583,8 @@ const ENTRY: &str = "CSDB-music-year-party-group|2026/Zoo 2026/C64 Music/03. Gro
 /// A tile's key, and whether it has a star.
 fn tile(v: &View, name: &str) -> (slint::SharedString, bool) { v.window.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).find(|t| t.name == name).map(|t| (t.key, t.starred)).unwrap() }
 fn saves(w: &World) -> Vec<String> { let mut all: Vec<_> = walk(&w.place().saves()).iter().map(|p| fs::read_to_string(p).unwrap()).collect(); all.sort(); all }
+/// Whether VICE has changed the copy of a disk that it was given.
+fn has_saved(w: &World) -> bool { walk(&w.place().vice()).iter().any(|f| fs::read(f.with_extension("before")).is_ok_and(|was| fs::read(f).is_ok_and(|now| now != was))) }
 /// Opens the competition while its titles can't be found, does something, and opens it again when they can.
 fn before_its_title(s: &Stage, w: &World, v: &View, act: impl FnOnce()) {
     let index = w.place().index();
@@ -582,11 +610,12 @@ fn a_title_turning_up_never_costs_an_earlier_save() {
         typed(&v, "dream");
         s.until("dream", || found(&v).contains(&"Dream".into()));
         let key = v.window.get_found_lines().iter().find(|l| l.tile.name == "Dream").unwrap().tile.key;
-        for _ in 0..2 { v.window.global::<Do>().invoke_run(key.clone()); s.run(400); v.window.invoke_close_vice() }
+        for _ in 0..2 { v.window.global::<Do>().invoke_run(key.clone()); s.until("VICE saves", || has_saved(&w)); v.window.invoke_close_vice() }
         let earlier = "2026/Zoo 2026 3saved\nsaved\n".to_string();
         assert_eq!(saves(&w), std::slice::from_ref(&earlier));
         // Started afresh, because nobody knew yet that it was the same.
         before_its_title(s, &w, &v, || v.window.global::<Do>().invoke_run(ENTRY.into()));
+        s.until("VICE saves", || has_saved(&w));
         v.window.invoke_close_vice();
         assert!(saves(&w).contains(&earlier), "{:?}", saves(&w));
     })
@@ -614,9 +643,9 @@ fn a_save_is_used_again_if_the_other_copy_spells_the_file_differently() {
         super::touch(&w.at("lib"), "Music/D/Dream/Side/TUNE3.D64");
         fs::write(w.at("lib/Music/D/Dream/Side/TUNE3.D64"), "2026/Zoo 2026 3").unwrap();
         let v = at_competitions(s, &w);
-        before_its_title(s, &w, &v, || { v.window.global::<Do>().invoke_run(ENTRY.into()); s.run(400); v.window.invoke_close_vice() });
+        before_its_title(s, &w, &v, || { v.window.global::<Do>().invoke_run(ENTRY.into()); s.until("VICE saves", || has_saved(&w)); v.window.invoke_close_vice() });
         v.window.global::<Do>().invoke_run(tile(&v, "Dream").0);
-        s.run(400);
+        s.until("VICE saves", || has_saved(&w));
         v.window.invoke_close_vice();
         assert_eq!(saves(&w), ["2026/Zoo 2026 3saved\nsaved\n"]);
     })
@@ -634,7 +663,7 @@ fn an_entry_keeps_its_star_and_save_when_csdb_names_it() {
         let entry = "CSDB-music-year-party-group|2026/Zoo 2026/C64 Music/05. Group5";
         v.window.global::<Do>().invoke_star(entry.into());
         v.window.global::<Do>().invoke_run(entry.into());
-        s.run(400);
+        s.until("VICE saves", || has_saved(&w));
         // Now CSDb's results are known.
         let e = crate::csdb::Event { id: 77, name: "Zoo 2026".into(), date: None, entries: vec![crate::csdb::EventEntry { id: 5003, name: "Real".into(), compo: "C64 Music".into(), place: 5, image_url: None }] };
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
@@ -648,7 +677,7 @@ fn an_entry_keeps_its_star_and_save_when_csdb_names_it() {
         let stars = w.store().all::<crate::model::Release>("starred release");
         assert_eq!((stars.len(), stars[0].1.name.as_str()), (1, "Real"));
         v.window.global::<Do>().invoke_run(tile(&v, "Real").0);
-        s.run(400);
+        s.until("VICE saves", || has_saved(&w));
         v.window.invoke_close_vice();
         assert_eq!(saves(&w), ["2026/Zoo 2026 5saved\nsaved\n"]);
     })

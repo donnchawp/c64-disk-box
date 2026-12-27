@@ -1,5 +1,5 @@
 //! Everything slow: watching for updates, making discs and asking CSDb.
-use crate::{capture::{day, read_zip, Captured}, csdb::{remembered, screenshot_name, Csdb, Event, Fetch, Linked}, discs::{competitions, make_disc, Disc, Rng, Source}, index::Index, library::{new_titles, Library, Snapshot, GAMES}, model::{merge, Details, Entry, Release}, old::choose, party::{competition, entrants, holds_parties, same_name, spot, Entrant}, place::{self, Place}, shelf::{OldDisk, OLD}, store::{version_number, Store}};
+use crate::{assembly::{known_number, Assembly}, capture::{day, read_zip, Captured}, csdb::{remembered, screenshot_name, Csdb, Event, Fetch, Linked}, discs::{competitions, make_disc, Disc, Rng, Source}, index::Index, library::{new_titles, Library, Snapshot, GAMES}, model::{merge, Details, Entry, Release}, old::choose, party::{competition, entrants, holds_parties, same_name, spot, Entrant}, place::{self, Place}, shelf::{OldDisk, OLD}, store::{version_number, Store}};
 use anyhow::{bail, Context, Result};
 use std::{collections::{HashMap, HashSet, VecDeque}, fs, path::{Path, PathBuf}, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
 
@@ -71,6 +71,8 @@ struct LookUp {
     by_name: bool,
     /// The person said which it is, and wants to know if that worked.
     pasted: bool,
+    /// It was worked out from one entry's title, so it may be another party.
+    guessed: bool,
     /// Releases that were in it, the best to ask about last.
     releases: Vec<u32>,
 }
@@ -79,6 +81,7 @@ pub struct Keeper<F: Fetch> {
     pub store: Store,
     pub library: Option<Library>,
     pub csdb: Csdb<F>,
+    pub assembly: Assembly,
     pub updates: PathBuf,
     pub pictures: PathBuf,
     read: HashMap<PathBuf, (SystemTime, u64)>,
@@ -91,7 +94,7 @@ pub struct Keeper<F: Fetch> {
 
 impl<F: Fetch> Keeper<F> {
     pub fn new(store: Store, library: Option<Library>, csdb: Csdb<F>, updates: PathBuf, pictures: PathBuf) -> Self {
-        Keeper { store, library, csdb, updates, pictures, read: HashMap::new(), updating: false, missing: vec![], recheck: true }
+        Keeper { store, library, assembly: Assembly::new(csdb.gap), csdb, updates, pictures, read: HashMap::new(), updating: false, missing: vec![], recheck: true }
     }
 
     /// Checks for updates. Called every few seconds.
@@ -215,7 +218,7 @@ impl<F: Fetch> Keeper<F> {
 
     /// Finds the picture and details for a release on screen.
     fn show(&mut self, r: &Release) {
-        let Some(id) = r.id else { return };
+        let Some(id) = r.id.or_else(|| self.assembly.number(&self.store, &self.csdb.fetch, r)) else { return };
         // Competition results may already include the picture's address, but not the rating or whether AI was used.
         let known = self.details(id).and_then(|d| d.image_url);
         let url = known.or_else(|| self.store.get("picture", &id.to_string()));
@@ -231,6 +234,18 @@ impl<F: Fetch> Keeper<F> {
             let part = file.with_extension("part");
             if fs::write(&part, b).is_ok() { let _ = fs::rename(part, file); }
         }
+    }
+
+    /// An entry whose number was just found can say which party on CSDb is open.
+    fn guess(&self, open: &mut Option<(i32, String, Option<String>, u8)>, r: &Release) -> Option<LookUp> {
+        let (year, name, version, tries) = open.as_mut()?;
+        let this = competition(*year, name);
+        if self.store.get::<u32>("party", &this).is_some() { *open = None; return None }
+        let theirs = r.entries.iter().any(|e| holds_parties(&e.collection) && spot(&e.path).is_some_and(|s| competition(s.year, s.party) == this));
+        if !theirs || *tries == 0 { return None }
+        let id = r.id.or_else(|| known_number(&self.store, &r.key))?;
+        *tries -= 1;
+        Some(LookUp { party: Party::new(&self.store, *year, name, version.clone()), number: None, by_name: false, pasted: false, guessed: true, releases: vec![id] })
     }
 
     /// Asks CSDb one thing about a competition, and says whether that was the last.
@@ -250,7 +265,7 @@ impl<F: Fetch> Keeper<F> {
             let other_year = held.is_some_and(|y| y != l.party.year);
             if l.by_name && other_year { l.by_name = false; return Ok(false) }
             // Places alone would match any party, and give everything the wrong title.
-            if l.pasted && (other_year || !same_name(&e.name, &l.party.name)) { bail!("That is {}{}, not {} in {}.", e.name, held.map(|y| format!(" in {y}")).unwrap_or_default(), l.party.name, l.party.year) }
+            if (l.pasted || l.guessed) && (other_year || !same_name(&e.name, &l.party.name)) { bail!("That is {}{}, not {} in {}.", e.name, held.map(|y| format!(" in {y}")).unwrap_or_default(), l.party.name, l.party.year) }
             self.store.put("party", &competition(l.party.year, &l.party.name), &e.id)?;
             for x in &e.entries { if let Some(u) = &x.image_url { let _ = self.store.put("picture", &x.id.to_string(), u); } }
             tell(l.party.entries(self.library.as_ref(), Some(&e)));
@@ -273,6 +288,8 @@ impl<F: Fetch> Keeper<F> {
         let mut show: VecDeque<Release> = VecDeque::new();
         let mut looked: Option<Instant> = None;
         let mut party: Option<LookUp> = None;
+        // The competition that is open, if nothing says which it is on CSDb, and how many entries may still be tried.
+        let mut unknown: Option<(i32, String, Option<String>, u8)> = None;
         loop {
             if looked.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
                 self.look(SystemTime::now()).into_iter().for_each(&tell);
@@ -297,11 +314,12 @@ impl<F: Fetch> Keeper<F> {
                     // The newest list is the likeliest to be right.
                     let mut releases: Vec<u32> = p.listed.iter().rev().filter_map(|r| r.id).take(3).collect();
                     releases.reverse();
-                    party = Some(LookUp { by_name: sure.is_none() && number.is_some(), number, releases, pasted: false, party: p })
+                    unknown = (number.is_none() && releases.is_empty()).then(|| (year, name.clone(), p.version.clone(), 3));
+                    party = Some(LookUp { by_name: sure.is_none() && number.is_some(), number, releases, pasted: false, guessed: false, party: p })
                 }
                 Ok(Ask::Link { year, name, version, link }) => {
                     let (number, releases) = match link { Linked::Event(n) => (Some(n), vec![]), Linked::Release(n) => (None, vec![n]) };
-                    party = Some(LookUp { party: Party::new(&self.store, year, &name, version), number, by_name: false, pasted: true, releases })
+                    party = Some(LookUp { party: Party::new(&self.store, year, &name, version), number, by_name: false, pasted: true, guessed: false, releases })
                 }
                 Ok(Ask::Library(l)) => { self.library = Some(l); self.recheck = true; looked = None }
                 Ok(Ask::Move { home, from, to }) => {
@@ -314,7 +332,7 @@ impl<F: Fetch> Keeper<F> {
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => if let Some(l) = party.as_mut() { if self.look_up(l, &tell) { party = None } }
-                    else if let Some(r) = show.pop_front() { self.show(&r); tell(News::Looked(r.key)) }
+                    else if let Some(r) = show.pop_front() { self.show(&r); if let Some(l) = self.guess(&mut unknown, &r) { party = Some(l) } tell(News::Looked(r.key)) }
             }
         }
     }

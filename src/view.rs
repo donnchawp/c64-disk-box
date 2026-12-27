@@ -1,8 +1,8 @@
 //! The window: shows what the store knows and passes slow work to the worker.
-use crate::{capture::day, intros, csdb::{all_remembered, contact, known_event, linked, page, search_page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, index::{plain, Competition, Found, Group, Item, Query, MOST}, indexer::{self, Reader, Report, Search, Shared, Tell}, library::{self, Library}, model::*, note, party::{competition, Entrant}, place::{self, Place}, saves, shelf::{self, OldDisk, What}, sides::{is_disk, sides}, store::Store, titles::{self, named_by_csdb, place_of, Job, Titled}, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News, Party}};
+use crate::{assembly::{known_number, numbers}, capture::day, intros, csdb::{all_remembered, contact, known_event, linked, page, search_page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, index::{plain, Competition, Found, Group, Item, Query, MOST}, indexer::{self, Reader, Report, Search, Shared, Tell}, library::{self, Library}, model::*, note, party::{competition, Entrant}, place::{self, Place}, saves, shelf::{self, OldDisk, What}, sides::{is_disk, sides}, store::Store, titles::{self, named_by_csdb, place_of, Job, Titled}, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News, Party}};
 use anyhow::{Context, Result};
 use slint::{ComponentHandle, Image, Model, ModelNotify, ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
-use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, rc::{Rc, Weak}, sync::{atomic::{AtomicU16, Ordering}, mpsc::{channel, Sender}, Arc, PoisonError}, time::{Duration, Instant, SystemTime}};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, rc::{Rc, Weak}, sync::{atomic::{AtomicU16, AtomicU64, Ordering}, mpsc::{channel, Sender}, Arc, PoisonError}, time::{Duration, Instant, SystemTime}};
 
 #[allow(clippy::all, dead_code)]
 mod ui { slint::include_modules!(); }
@@ -45,6 +45,8 @@ pub struct View {
     /// Every release that has a tile, so a click can find it.
     known: RefCell<HashMap<String, Release>>,
     details: RefCell<HashMap<u32, Details>>,
+    /// CSDb's numbers for releases whose key isn't one.
+    numbers: RefCell<HashMap<String, u32>>,
     liked: RefCell<HashSet<String>>,
     starred: RefCell<HashSet<String>>,
     pictures: RefCell<HashMap<String, (Image, u64)>>,
@@ -93,6 +95,7 @@ pub struct View {
     dating: Cell<bool>,
     show: RefCell<Option<show::Show>>,
     /// How many shows there have been.
+    number_opened: u64,
     shows: Cell<u64>,
     /// How many intros there are, and whether more are being looked for.
     intros: Cell<usize>,
@@ -212,9 +215,10 @@ fn entries(n: usize) -> String { format!("{n} {}", if n == 1 { "entry" } else { 
 fn plural(n: usize, one: &str) -> String { format!("{n} {one}{}", if n == 1 { "" } else { "s" }) }
 
 thread_local! { static VIEW: RefCell<Weak<View>> = RefCell::default(); }
-/// Runs something in the window's own thread.
-fn tell(f: impl FnOnce(Rc<View>) + Send + 'static) {
-    let _ = slint::invoke_from_event_loop(move || if let Some(v) = VIEW.with(|v| v.borrow().upgrade()) { f(v) });
+static OPENED: AtomicU64 = AtomicU64::new(0);
+/// Runs something in the window's own thread, unless the window that asked has been closed.
+fn tell(number: u64, f: impl FnOnce(Rc<View>) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || if let Some(v) = VIEW.with(|v| v.borrow().upgrade()).filter(|v| v.number_opened == number) { f(v) });
 }
 
 /// Opens the app. `home` is where Assembly64 keeps its settings, `place` is ours.
@@ -229,15 +233,17 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
     };
     let bin = store.get("settings", "vice").or_else(|| vice::find(home));
     let (ask, asks) = channel();
-    let keeper = Keeper::new(Store::open(&file)?, library.clone(), Csdb::new(fetch, gap), home.join(".assembly64/tmp"), place.pictures());
+    let mut keeper = Keeper::new(Store::open(&file)?, library.clone(), Csdb::new(fetch, gap), home.join(".assembly64/tmp"), place.pictures());
+    keeper.assembly.lock = Some(place::asking(home));
     let ((search, searches), (reader, told), shared) = (channel(), channel(), Arc::new(Shared::default()));
     let index = Reader { db: file, library: library.clone(), file: place.index(), shared: shared.clone() };
     let (titles, jobs) = channel();
     let window = Window::new()?;
+    let number_opened = OPENED.fetch_add(1, Ordering::SeqCst);
     let v = Rc::new_cyclic(|me| View {
-        window, me: me.clone(), home: home.into(), place: RefCell::new(place), library: RefCell::new(library), vice: RefCell::new(bin), ask,
+        number_opened, window, me: me.clone(), home: home.into(), place: RefCell::new(place), library: RefCell::new(library), vice: RefCell::new(bin), ask,
         what: RefCell::default(), back: RefCell::default(), known: RefCell::default(),
-        details: RefCell::new(all_remembered(&store)),
+        details: RefCell::new(all_remembered(&store)), numbers: RefCell::new(numbers(&store)),
         liked: RefCell::new(store.all::<bool>("liked").into_iter().map(|l| l.0).collect()),
         starred: RefCell::new(store.all::<Release>(shelf::RELEASES).into_iter().map(|l| l.0).collect()),
         pictures: RefCell::default(), clock: Cell::default(), asked: RefCell::default(), wanted: RefCell::default(), picks: RefCell::default(),
@@ -264,11 +270,11 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
         Some(n) => v.show(n),
         None => v.say_empty("Looking for updates…", ""),
     }
-    std::thread::spawn(move || keeper.run(asks, |n| tell(move |v| v.news(n))));
+    std::thread::spawn(move || keeper.run(asks, |n| tell(number_opened, move |v| v.news(n))));
     let (at, about) = (index.file.clone(), index.shared.clone());
-    std::thread::spawn(move || indexer::answer(at, about, searches, |r| tell(move |v| v.report(r))));
-    std::thread::spawn(move || index.run(told, |r| tell(move |v| v.report(r))));
-    std::thread::spawn(move || titles::run(jobs, |n, t| tell(move |v| v.title(n, t))));
+    std::thread::spawn(move || indexer::answer(at, about, searches, |r| tell(number_opened, move |v| v.report(r))));
+    std::thread::spawn(move || index.run(told, |r| tell(number_opened, move |v| v.report(r))));
+    std::thread::spawn(move || titles::run(jobs, |n, t| tell(number_opened, move |v| v.title(n, t))));
     v.ask_for(Query::Year(0));
     v.ask_for(Query::OldYears);
     v.ask_for(Query::Intros);
@@ -299,7 +305,7 @@ impl View {
         act!(on_run_with, |v, key, setup| { let _ = vice::choose_for_release(&v.store, &key, &setup); v.run(&key, None) });
         act!(on_visit, |v, key| {
             let key = key.strip_prefix(VERSIONS).unwrap_or(&key);
-            let id = v.known.borrow().get(key).and_then(|r| r.id);
+            let id = v.known.borrow().get(key).and_then(|r| v.number(r));
             if let Some(id) = id { v.browse("release", id) }
         });
         act!(on_star, |v, key| v.star(&key));
@@ -428,10 +434,10 @@ impl View {
         match n {
             News::Moved { from, to } => {
                 // Wait until the index isn't being written, but not here, or the window would freeze.
-                let shared = self.shared.clone();
+                let (shared, asker) = (self.shared.clone(), self.number_opened);
                 std::thread::spawn(move || {
                     drop(shared.busy.lock().unwrap_or_else(PoisonError::into_inner));
-                    tell(move |v| v.finish_move(from, to))
+                    tell(asker, move |v| v.finish_move(from, to))
                 });
             }
             News::Missing(names) => {
@@ -484,7 +490,8 @@ impl View {
                 }
             }
             News::Looked(key) => {
-                let id = self.known.borrow().get(&key).and_then(|r| r.id);
+                if let Some(n) = known_number(&self.store, &key) { self.numbers.borrow_mut().insert(key.clone(), n); }
+                let id = self.known.borrow().get(&key).and_then(|r| self.number(r));
                 if let Some((id, d)) = id.and_then(|i| Some((i, remembered(&self.store, i)?))) { self.details.borrow_mut().insert(id, d); }
                 self.redraw(|r| r.key == key)
             }
@@ -772,13 +779,13 @@ impl View {
     }
     /// The keeper may be waiting for CSDb, and a competition's folders needn't.
     fn open_party_now(&self, year: i32, name: &str, version: Option<String>) {
-        let (db, library, name) = (self.place.borrow().db(), self.library.borrow().clone(), name.to_string());
+        let (db, library, name, asker) = (self.place.borrow().db(), self.library.borrow().clone(), name.to_string(), self.number_opened);
         if self.window.get_moving() { return }
         std::thread::spawn(move || {
             let Ok(s) = Store::open(&db) else { return };
             let news = Party::new(&s, year, &name, version).entries(library.as_ref(), None);
             // Unless the keeper was first.
-            tell(move |v| if v.opening.get() { v.news(news) })
+            tell(asker, move |v| if v.opening.get() { v.news(news) })
         });
     }
     /// Opens a competition in front of this page.
@@ -904,18 +911,20 @@ impl View {
     fn connected(&self) -> bool { self.library.borrow().as_ref().is_some_and(|l| l.connected()) }
     fn columns(&self) -> usize { self.window.get_cols().max(1) as usize }
     fn remember<'a>(&self, r: impl Iterator<Item = &'a Release>) { self.known.borrow_mut().extend(r.map(|r| (r.key.clone(), r.clone()))) }
-    fn detail(&self, r: &Release) -> Option<Details> { self.details.borrow().get(&r.id?).cloned() }
+    /// Its number on CSDb, from an update's list or from Assembly64's server.
+    fn number(&self, r: &Release) -> Option<u32> { r.id.or_else(|| self.numbers.borrow().get(&r.key).copied()) }
+    fn detail(&self, r: &Release) -> Option<Details> { self.details.borrow().get(&self.number(r)?).cloned() }
 
     fn tile(&self, c: &Card, page: Page) -> Tile {
         let Some(r) = c.releases.first() else { return Tile::default() };
         let d = self.detail(r).unwrap_or_default();
         let many = c.releases.len() > 1;
         let empty = |r: &Release| self.store.get::<bool>("empty", &r.key).unwrap_or(false);
-        let name = d.image_url.clone().or_else(|| self.store.get("picture", &r.id?.to_string())).and_then(|u| screenshot_name(&u));
+        let name = d.image_url.clone().or_else(|| self.store.get("picture", &self.number(r)?.to_string())).and_then(|u| screenshot_name(&u));
         let image = name.and_then(|n| self.picture(&n));
         // Pages stay alive behind the one on show, but only that one may ask. An empty folder may have been filled since.
         if self.window.get_page() == page && (image.is_none() || self.store.get::<bool>("empty", &r.key) != Some(false)) { self.want(r) }
-        let note = match (r.id, self.detail(r)) {
+        let note = match (self.number(r), self.detail(r)) {
             _ if self.window.get_email().is_empty() => "",
             (Some(_), Some(d)) if d.image_url.is_none() => "No screenshot",
             (Some(_), _) => "Loading…",
@@ -928,7 +937,7 @@ impl View {
             key: if many { format!("{VERSIONS}{}", r.key) } else { r.key.clone() }.into(),
             name: r.name.as_str().into(), kind: r.kind.one().into(), group: r.group.as_str().into(),
             date: d.date.map(|d| shelf::pretty(&d)).unwrap_or(year).into(), reason: c.reason.as_str().into(),
-            others: c.others as i32, place: c.place as i32, is_new: c.new, ai: d.ai, empty: c.releases.iter().all(empty), lacks: lacks.into(), versions: c.releases.len() as i32, note: note.into(), on_csdb: r.id.is_some(),
+            others: c.others as i32, place: c.place as i32, is_new: c.new, ai: d.ai, empty: c.releases.iter().all(empty), lacks: lacks.into(), versions: c.releases.len() as i32, note: note.into(), on_csdb: self.number(r).is_some(),
             starred: self.starred.borrow().contains(&r.key), liked: self.liked.borrow().contains(&r.group),
             has_image: image.is_some(), image: image.unwrap_or_default(),
         }
@@ -1300,7 +1309,7 @@ impl View {
 
     /// With a cartridge in, VICE loads the program but doesn't start it.
     fn type_run_when_loaded(&self, port: u16) {
-        let now = self.port.clone();
+        let (now, asker) = (self.port.clone(), self.number_opened);
         std::thread::spawn(move || {
             let started = Instant::now();
             while started.elapsed() < Duration::from_secs(60) {
@@ -1308,16 +1317,16 @@ impl View {
                 if now.load(Ordering::SeqCst) != port { return }
                 if Monitor(port).loaded().unwrap_or(false) && Monitor(port).type_run().is_ok() { return }
             }
-            tell(move |v| if v.port.load(Ordering::SeqCst) == port { v.window.set_can_type_run(true) })
+            tell(asker, move |v| if v.port.load(Ordering::SeqCst) == port { v.window.set_can_type_run(true) })
         });
     }
 
     /// Talks to VICE without holding up the window.
     fn monitor(&self, job: impl FnOnce(Monitor) -> Result<()> + Send + 'static) {
-        let port = self.port.load(Ordering::SeqCst);
+        let (port, asker) = (self.port.load(Ordering::SeqCst), self.number_opened);
         if port == 0 { return }
         std::thread::spawn(move || if let Err(e) = job(Monitor(port)) {
-            tell(move |v| if v.port.load(Ordering::SeqCst) == port { v.window.set_status(e.to_string().into()) })
+            tell(asker, move |v| if v.port.load(Ordering::SeqCst) == port { v.window.set_status(e.to_string().into()) })
         });
     }
 

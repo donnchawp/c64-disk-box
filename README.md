@@ -71,7 +71,11 @@ The screenshots, ratings and dates come from [CSDb](https://csdb.dk). [Their rul
 
 The app only asks for what you're looking at, one request at a time with a second between them, and it keeps the answers. The service is for personal, non-profit use, so please don't be mean to it.
 
-Assembly64 only gives out CSDb numbers for its latest update, so most competitions won't have screenshots when you open them. Click **Add CSDb link** on the competition's page to fix that. Paste in the address of the event on CSDb, or any release from it, or type the event's number. The app checks that it's the right party and year.
+To get a screenshot, the app needs the release's number on CSDb, and your library only has those for the latest update. For everything else it asks Assembly64's server, which Scooby kindly let me use. It sends the name and group of the release you're looking at, and nothing about you. That's one request at a time with a second between them too, and nothing is sent until you've added your e-mail address.
+
+If it can't be sure which release is the right one, you won't get a screenshot. I'd rather that than the wrong picture.
+
+Competitions are found the same way, from the entries. If one isn't, click **Add CSDb link** on the competition's page. Paste in the address of the event on CSDb, or any release from it, or type the event's number. The app checks that it's the right party and year.
 
 ## Where things are kept
 

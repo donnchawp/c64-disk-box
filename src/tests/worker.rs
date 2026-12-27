@@ -270,7 +270,36 @@ impl Fetch for OneParty { fn get(&self, url: &str, _: &str) -> Result<Vec<u8>> {
     if url.contains("type=release&id=9") { return Ok(b"<CSDbData><Release><ID>9</ID></Release></CSDbData>".to_vec()) }
     if url.contains("type=release") { return Ok(b"<CSDbData><Release><ID>5</ID><ReleasedAt><Event><ID>77</ID></Event></ReleasedAt></Release></CSDbData>".to_vec()) }
     Ok("<CSDbData><Event><ID>77</ID><Name>Fjälldata 2024</Name><StartYear>2024</StartYear></Event></CSDbData>".into())
-} }
+}
+    fn assembly(&self, _: &str) -> Result<Vec<u8>> { Ok(br#"[{"id":"5","name":"Dream","group":"G","year":2024,"category":4}]"#.to_vec()) }
+}
+
+#[test]
+fn an_entry_leads_to_its_competition_unless_that_has_another_name_or_year() {
+    for (year, name, number) in [(2024, "Fjälldata 2024", Some(77)), (2024, "Zoo 2024", None), (2023, "Fjälldata 2024", None)] {
+        let w = World::new();
+        let k = w.keeper();
+        crate::csdb::set_contact(&k.store, "me@example.org").unwrap();
+        let k = Keeper::new(k.store, k.library, Csdb::new(OneParty, Duration::ZERO), k.updates, k.pictures);
+        let (ask, asks) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || k.run(asks, |_| {}));
+        let kept = w.keeper().store;
+        let until_asked = |id: &str| { let t = std::time::Instant::now(); while kept.get::<serde_json::Value>("release", id).is_none() { assert!(t.elapsed() < Duration::from_secs(20), "{id}"); std::thread::sleep(Duration::from_millis(5)) } };
+        // The title came from elsewhere in the library, and the folder is the competition's.
+        let mut e = entry("CSDB-music-year-party-group", &format!("{year}/{name}/C64 Music/01. G"), 1, "Dream", "G", 0);
+        e.id = None;
+        let r = merge(vec![e]).remove(0);
+        ask.send(Ask::Party { year, name: name.into(), version: None }).unwrap();
+        ask.send(Ask::Show(vec![r])).unwrap();
+        until_asked("5");
+        // Anything asked now waits its turn behind the competition.
+        ask.send(Ask::Show(vec![merge(vec![entry("CSDB-music", "Last", 9, "Last", "G", 0)]).remove(0)])).unwrap();
+        until_asked("9");
+        drop(ask);
+        t.join().unwrap();
+        assert_eq!(kept.get::<u32>("party", &crate::party::competition(year, name)), number, "{name} {year}");
+    }
+}
 
 #[test]
 fn a_pasted_link_is_kept_only_if_it_is_for_that_competition() {

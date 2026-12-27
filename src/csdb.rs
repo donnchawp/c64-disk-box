@@ -7,12 +7,16 @@ use serde::{Deserialize, Serialize};
 use std::{io::Read, sync::LazyLock, thread, time::{Duration, Instant, SystemTime}};
 
 /// `contact` is the e-mail address CSDb asks every program to send.
-pub trait Fetch { fn get(&self, url: &str, contact: &str) -> Result<Vec<u8>>; }
+pub trait Fetch {
+    fn get(&self, url: &str, contact: &str) -> Result<Vec<u8>>;
+    /// Asks Assembly64's server, which is told nothing about the person.
+    fn assembly(&self, _url: &str) -> Result<Vec<u8>> { bail!("Assembly64's server isn't used here") }
+}
 
-/// CSDb has said to stop asking for a while.
+/// A server has said to stop asking for a while.
 #[derive(Debug)]
 pub struct Blocked;
-impl std::fmt::Display for Blocked { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("CSDb asked us to stop for a while") } }
+impl std::fmt::Display for Blocked { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("The server asked us to stop for a while") } }
 impl std::error::Error for Blocked {}
 
 /// CSDb's rules: https://csdb.dk/webservice/
@@ -94,48 +98,80 @@ impl Default for Web {
     }
 }
 impl Fetch for Web {
-    fn get(&self, url: &str, contact: &str) -> Result<Vec<u8>> {
-        let mut out = vec![];
-        let mut reply = match self.0.get(url).header("User-Agent", user_agent(contact)).call() {
-            Err(ureq::Error::StatusCode(403 | 429)) => return Err(Blocked.into()),
-            r => r?,
-        };
-        if !reply.status().is_success() { bail!("CSDb answered {}", reply.status()) }
-        reply.body_mut().as_reader().take(8_000_000).read_to_end(&mut out)?;
-        Ok(out)
+    fn get(&self, url: &str, contact: &str) -> Result<Vec<u8>> { read(self.0.get(url).header("User-Agent", user_agent(contact)), &[403, 429]) }
+    fn assembly(&self, url: &str) -> Result<Vec<u8>> {
+        // 464 is said to mean that it doesn't know the client id.
+        read(self.0.get(url).header("User-Agent", concat!("C64DiskBox/", env!("CARGO_PKG_VERSION"))).header("client-id", CLIENT), &[401, 403, 429, 464])
     }
+}
+/// The name Assembly64's author knows this app by.
+const CLIENT: &str = "c64-disk-box";
+fn read(ask: ureq::RequestBuilder<ureq::typestate::WithoutBody>, stop: &[u16]) -> Result<Vec<u8>> {
+    let mut out = vec![];
+    let mut reply = match ask.call() {
+        Err(ureq::Error::StatusCode(n)) if stop.contains(&n) => return Err(Blocked.into()),
+        r => r?,
+    };
+    if !reply.status().is_success() { bail!("the server answered {}", reply.status()) }
+    reply.body_mut().as_reader().take(8_000_000).read_to_end(&mut out)?;
+    Ok(out)
 }
 
 #[derive(Serialize, Deserialize)]
-struct Kept<T> { asked: u64, value: T }
+pub(crate) struct Kept<T> { pub asked: u64, pub value: T }
 
-pub struct Csdb<F: Fetch> { pub fetch: F, pub gap: Duration, last: Option<Instant>, failed: Option<Instant> }
+/// Asks one server for one thing at a time, and leaves it alone when it is in trouble or says so.
+pub(crate) struct Manners {
+    /// Where it is kept that this server said to stop.
+    space: &'static str,
+    gap: Duration,
+    /// Failures in a row that count as being told to stop. Some servers just don't answer an address they have blocked.
+    patience: Option<u32>,
+    last: Option<Instant>, failed: Option<Instant>, failures: u32,
+}
+impl Manners {
+    pub fn new(space: &'static str, gap: Duration, patience: Option<u32>) -> Manners { Manners { space, gap, patience, last: None, failed: None, failures: 0 } }
 
-/// How long to leave CSDb alone after it fails to answer.
-const REST: Duration = Duration::from_secs(60);
-/// How long a new release's votes are kept.
-const MONTH: u64 = 30 * 86400;
-fn now() -> u64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
-
-impl<F: Fetch> Csdb<F> {
-    pub fn new(fetch: F, gap: Duration) -> Self { Csdb { fetch, gap, last: None, failed: None } }
-
-    fn ask(&mut self, store: &Store, url: &str) -> Result<Vec<u8>> {
-        let contact = contact(store).ok_or_else(|| anyhow!("CSDb needs an e-mail address"))?;
-        let (until, times): (u64, u32) = store.get("csdb", "blocked").unwrap_or_default();
+    pub fn ask(&mut self, store: &Store, get: impl FnOnce() -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+        let (until, times): (u64, u32) = store.get(self.space, "blocked").unwrap_or_default();
         if now() < until { return Err(Blocked.into()) }
-        if self.failed.is_some_and(|t| t.elapsed() < REST) { bail!("CSDb isn't answering") }
+        if self.failed.is_some_and(|t| t.elapsed() < REST) { bail!("the server isn't answering") }
         if let Some(t) = self.last { thread::sleep(self.gap.saturating_sub(t.elapsed())) }
         // Counted from the end of the last request, so slow replies don't bunch up.
-        let reply = self.fetch.get(url, &contact);
+        let reply = get();
         self.last = Some(Instant::now());
         self.failed = reply.is_err().then(Instant::now);
+        self.failures = if reply.is_err() { self.failures + 1 } else { 0 };
         match &reply {
-            Err(e) if e.is::<Blocked>() => store.put("csdb", "blocked", &(now() + wait_when_blocked(times + 1).as_secs(), times + 1))?,
-            Ok(_) if times > 0 => store.remove("csdb", "blocked")?,
+            Err(e) if e.is::<Blocked>() || self.patience.is_some_and(|p| self.failures >= p) => {
+                self.failures = 0;
+                store.put(self.space, "blocked", &(now() + wait_when_blocked(times + 1).as_secs(), times + 1))?
+            }
+            Ok(_) if times > 0 => store.remove(self.space, "blocked")?,
             _ => {}
         }
         reply
+    }
+    /// As if the rest after a failure were over.
+    #[cfg(test)]
+    pub fn rested(&mut self) { self.failed = None }
+}
+
+pub struct Csdb<F: Fetch> { pub fetch: F, pub gap: Duration, manners: Manners }
+
+/// How long to leave a server alone after it fails to answer.
+const REST: Duration = Duration::from_secs(60);
+/// How long a new release's votes are kept.
+pub(crate) const MONTH: u64 = 30 * 86400;
+pub(crate) fn now() -> u64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
+
+impl<F: Fetch> Csdb<F> {
+    pub fn new(fetch: F, gap: Duration) -> Self { Csdb { fetch, gap, manners: Manners::new("csdb", gap, None) } }
+
+    fn ask(&mut self, store: &Store, url: &str) -> Result<Vec<u8>> {
+        let contact = contact(store).ok_or_else(|| anyhow!("CSDb needs an e-mail address"))?;
+        let fetch = &self.fetch;
+        self.manners.ask(store, || fetch.get(url, &contact))
     }
 
     /// Votes on new releases still change, so those are asked for again after a month, if viewed.
