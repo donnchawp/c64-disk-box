@@ -3,13 +3,15 @@ export struct Tile {
     key: string, name: string, kind: string, group: string, date: string, reason: string,
     place: int, is-new: bool, ai: bool, empty: bool, lacks: string, versions: int, note: string, on-csdb: bool,
     starred: bool, liked: bool, has-image: bool, image: image,
+    // How many versions the library has, on an old disk.
+    others: int,
 }
 export struct Row { header: string, tiles: [Tile] }
 // One line of a list: a heading, a competition, a way to see more, a group or a release.
 export struct Line { header: string, party: string, title: string, more: string, group: string, count: string, liked: bool, kind: string, tile: Tile }
 export struct Disk { id: string, title: string, subtitle: string, look: int }
-// One that opens has a page instead of disks.
-export struct DiskBox { name: string, opens: bool, disks: [Disk] }
+// One that opens has a page instead of disks: 1 for competitions, 2 for old disks.
+export struct DiskBox { name: string, opens: int, disks: [Disk] }
 export struct YearLink { text: string, name: string, id: string }
 
 export global C {
@@ -34,6 +36,7 @@ export global Do {
     callback open-party(id: string);
     callback star-party(id: string);
     callback show-more();
+    callback all-versions(string);
     in property <[string]> setups;
 }
 
@@ -264,7 +267,11 @@ export component Pick inherits VerticalLayout {
         if tile.group != "": VerticalLayout { alignment: center; Mark { shape: "♥"; on: tile.liked; lit: #b3364a; label: "Like " + tile.group; tip: tile.liked ? "Stop picking more from " + tile.group : "Pick more from " + tile.group; clicked => { Do.like(tile.group); } } }
         if tile.on-csdb: Link { label: "Open " + tile.name + " on CSDb"; clicked => { Do.visit(tile.key); } }
     }
-    Text { text: tile.reason; color: C.blue; font-size: 13px; overflow: elide; }
+    HorizontalLayout {
+        height: 24px; spacing: 8px;
+        Text { text: tile.reason; color: C.blue; font-size: 13px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+        if tile.others > 1: Btn { height: 24px; pad: 8px; strong: false; text: tile.others + " versions"; clicked => { Do.all-versions(tile.name); } }
+    }
 }
 
 // A 5.25" floppy. The one in your hand slides out.
@@ -305,12 +312,12 @@ export component BoxView inherits VerticalLayout {
             background: open ? #6b6252 : h.has-hover ? #7d7360 : #756b59;
             Rectangle { x: 0; y: 0; width: 100%; height: 5px; border-radius: 3px; background: #ffffff30; }
             Text { x: 12px; width: parent.width - 40px; text: box.name; color: white; font-size: 14px; font-weight: 600; overflow: elide; }
-            Text { x: parent.width - 24px; text: box.opens ? "›" : open ? "▾" : "▸"; color: #ffffffb0; font-size: 14px; }
+            Text { x: parent.width - 24px; text: box.opens > 0 ? "›" : open ? "▾" : "▸"; color: #ffffffb0; font-size: 14px; }
             h := TouchArea { mouse-cursor: pointer; clicked => { root.toggle(); } }
         }
         accessible-role: button; accessible-label: box.name; accessible-action-default => { root.toggle(); }
     }
-    if open && !box.opens: Rectangle {
+    if open && box.opens == 0: Rectangle {
         // Discs overlap as they would in a box, with every label showing.
         height: (box.disks.length - 1) * 60px + 172px;
         for d[i] in box.disks: Floppy {

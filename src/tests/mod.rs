@@ -1,10 +1,12 @@
 mod csdb;
+mod dates;
 mod discs;
 mod folders;
 mod index;
 mod indexer;
 mod library;
 mod note;
+mod old;
 mod party;
 mod place;
 mod saves;
@@ -27,4 +29,11 @@ pub fn touch(root: &Path, file: &str) {
     let p = root.join(file);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, "x").unwrap();
+}
+/// The start of a tune, as HVSC writes it.
+pub fn sid(title: &str, released: &str) -> Vec<u8> {
+    let mut b = vec![0; 0x7c];
+    b[..4].copy_from_slice(b"PSID");
+    for (at, t) in [(0x16, title), (0x56, released)] { b[at..at + t.len()].copy_from_slice(t.as_bytes()) }
+    b
 }

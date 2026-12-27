@@ -101,6 +101,15 @@ impl Store {
         self.0.borrow().execute("INSERT OR REPLACE INTO kept VALUES(?, ?, ?)", params![space, key, serde_json::to_string(value)?])?;
         Ok(())
     }
+    /// Changes something that another thread may be changing too. `change` says whether to keep what it did.
+    pub fn change<T: Serialize + DeserializeOwned>(&self, space: &str, key: &str, change: impl FnOnce(&mut T) -> bool) -> Result<()> {
+        let c = self.0.borrow();
+        let t = rusqlite::Transaction::new_unchecked(&c, rusqlite::TransactionBehavior::Immediate)?;
+        let now: Option<String> = t.query_row("SELECT value FROM kept WHERE space = ? AND key = ?", [space, key], |r| r.get(0)).optional()?;
+        let Some(mut value) = now.and_then(|j| serde_json::from_str::<T>(&j).ok()) else { return Ok(()) };
+        if change(&mut value) { t.execute("UPDATE kept SET value = ? WHERE space = ? AND key = ?", params![serde_json::to_string(&value)?, space, key])?; }
+        Ok(t.commit()?)
+    }
     pub fn remove(&self, space: &str, key: &str) -> Result<()> {
         self.0.borrow().execute("DELETE FROM kept WHERE space = ? AND key = ?", [space, key])?;
         Ok(())

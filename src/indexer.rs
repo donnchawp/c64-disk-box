@@ -1,5 +1,5 @@
 //! Keeps the index up to date and answers searches, each in its own thread.
-use crate::{folders, index::{Found, Index, Query}, library::{Library, GAMES}, shelf, store::Store};
+use crate::{dates::date_games, folders, index::{Found, Index, Query}, library::{Library, GAMES}, shelf, store::Store};
 use anyhow::Result;
 use std::{mem::discriminant, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU64, Ordering::SeqCst}, mpsc::{Receiver, RecvTimeoutError}, Arc, Mutex, PoisonError}, time::{Duration, Instant, SystemTime}};
 
@@ -14,6 +14,8 @@ pub enum Report {
     Reading(Option<(usize, usize)>),
     /// Searches may now give something else, and these keys have been replaced by others.
     Changed(Vec<(String, String)>),
+    /// Whether games are being dated.
+    Dating(bool),
     Found(Query, Found),
 }
 
@@ -91,7 +93,15 @@ impl Reader {
             let moved = follow()?;
             if !moved.is_empty() { tell(Report::Changed(moved)) }
         }
+        let dated = if index.note("dated").as_deref() == Some("yes") { Ok(()) } else {
+            tell(Report::Dating(true));
+            let done = date_games(&index, lib, &|| !settled());
+            tell(Report::Dating(false));
+            done.map(|_| tell(Report::Changed(vec![])))
+        };
         if !wanted.is_empty() { tell(Report::Reading(None)) }
+        // If it was interrupted, it is tried again later.
+        if settled() && lib.connected() { dated?; }
         Ok(())
     }
 

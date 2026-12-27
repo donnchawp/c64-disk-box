@@ -300,3 +300,40 @@ fn a_pasted_link_is_kept_only_if_it_is_for_that_competition() {
     assert_eq!(link(2024, "FjÃ¤lldata - 2024", Linked::Release(5)), Ok(()));
     assert_eq!(kept("2024|fjälldata - 2024"), Some(77));
 }
+
+/// A library with this many demos from 1988, which has been read.
+fn from_1988(w: &World, demos: usize) -> std::path::PathBuf {
+    let index = crate::index::Index::open(&w.at("library.db")).unwrap();
+    let copies: Vec<_> = (0..demos).map(|n| {
+        touch(&w.at("lib/Demos"), &format!("1988/G/Demo {n}/a.d64"));
+        crate::folders::Copy { path: format!("1988/G/Demo {n}"), title: Some(format!("Demo {n}")), group: Some("G".into()), year: 1988, label: String::new(), files: vec![] }
+    }).collect();
+    index.replace("CSDB-demos-year", "1", &copies).unwrap();
+    index.combine(&[]).unwrap();
+    w.at("library.db")
+}
+
+#[test]
+fn an_old_disk_is_saved_and_another_is_different() {
+    let w = World::new();
+    let (index, mut k) = (from_1988(&w, 6), w.keeper());
+    let mut names = || { k.make_old(1988, &index).unwrap(); let d: crate::shelf::OldDisk = k.store.get("old disk", "1988").unwrap(); d.releases.into_iter().map(|r| r.name).collect::<Vec<_>>() };
+    let (one, two) = (names(), names());
+    assert_eq!((one.len(), two.len()), (3, 3));
+    assert!(one.iter().all(|n| !two.contains(n)), "{one:?} {two:?}");
+}
+
+#[test]
+fn without_the_drive_the_old_disk_there_is_stays() {
+    let w = World::new();
+    let (index, mut k) = (from_1988(&w, 6), w.keeper());
+    k.make_old(1988, &index).unwrap();
+    let had: crate::shelf::OldDisk = k.store.get("old disk", "1988").unwrap();
+    fs::rename(w.at("lib"), w.at("away")).unwrap();
+    assert!(k.make_old(1988, &index).unwrap_err().to_string().contains("drive"));
+    assert_eq!(k.store.get::<crate::shelf::OldDisk>("old disk", "1988"), Some(had));
+    // Nor is one with nothing on it saved.
+    fs::rename(w.at("away"), w.at("lib")).unwrap();
+    assert!(k.make_old(1950, &index).is_err());
+    assert!(!k.store.has("old disk", "1950"));
+}

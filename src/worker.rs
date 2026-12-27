@@ -1,7 +1,7 @@
 //! Everything slow: watching for updates, making discs and asking CSDb.
-use crate::{capture::{day, read_zip, Captured}, csdb::{remembered, screenshot_name, Csdb, Event, Fetch, Linked}, discs::{competitions, make_disc, Disc, Rng, Source}, library::{new_titles, Library, Snapshot, GAMES}, model::{merge, Details, Entry, Release}, party::{competition, entrants, holds_parties, same_name, spot, Entrant}, place::{self, Place}, store::{version_number, Store}};
+use crate::{capture::{day, read_zip, Captured}, csdb::{remembered, screenshot_name, Csdb, Event, Fetch, Linked}, discs::{competitions, make_disc, Disc, Rng, Source}, index::Index, library::{new_titles, Library, Snapshot, GAMES}, model::{merge, Details, Entry, Release}, old::choose, party::{competition, entrants, holds_parties, same_name, spot, Entrant}, place::{self, Place}, shelf::{OldDisk, OLD}, store::{version_number, Store}};
 use anyhow::{bail, Context, Result};
-use std::{collections::{HashMap, HashSet, VecDeque}, fs, path::PathBuf, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
+use std::{collections::{HashMap, HashSet, VecDeque}, fs, path::{Path, PathBuf}, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
 
 /// An update is finished once nothing new has arrived for this long.
 const QUIET: Duration = Duration::from_secs(120);
@@ -13,6 +13,8 @@ pub enum News {
     Checked,
     /// A disc was made or changed.
     Disc(String),
+    /// A disk from this year was made, or why not.
+    Old { year: i32, result: Result<(), String> },
     /// The boxes have changed.
     Shelf,
     /// Something new is known about this release.
@@ -34,6 +36,8 @@ pub fn hide_missing(s: &Store, names: &[String]) -> Result<()> {
 
 pub enum Ask {
     Another(String),
+    /// A disk of things from one year.
+    Old { year: i32, index: PathBuf },
     /// Releases that have just come on screen; these go first.
     Show(Vec<Release>),
     Party { year: i32, name: String, version: Option<String> },
@@ -180,6 +184,21 @@ impl<F: Fetch> Keeper<F> {
         self.store.put("disc", version, &disc)
     }
 
+    /// Makes a disk from one year of the library, instead of the one there was.
+    pub fn make_old(&mut self, year: i32, index: &Path) -> Result<()> {
+        let connected = |k: &Self| k.library.as_ref().is_some_and(|l| l.connected());
+        const GONE: &str = "Connect the drive with your Assembly64 library to make a disk.";
+        if !connected(self) { bail!(GONE) }
+        let all = Index::look_at(index).and_then(|i| i.of_year(year)).context("Your library is still being read. Try again when that has finished.")?;
+        let seen = self.store.get::<OldDisk>(OLD, &year.to_string()).map(|d| d.disc.seen).unwrap_or_default();
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        let (disc, releases) = choose(year, &all, &seen, &mut |r| self.has_files(r), &mut Rng(now.as_nanos() as u64));
+        // If the drive went away meanwhile, everything looked empty.
+        if !connected(self) { bail!(GONE) }
+        if releases.is_empty() { bail!("There is nothing from {year} in your library that can be run.") }
+        self.store.put(OLD, &year.to_string(), &OldDisk { made: now.as_millis() as u64, disc, releases })
+    }
+
     /// Runs one CSDb request, if CSDb can be asked just now.
     fn try_csdb<T>(&mut self, ask: impl FnOnce(&mut Csdb<F>, &Store) -> Result<T>) -> Option<T> { ask(&mut self.csdb, &self.store).ok() }
 
@@ -268,6 +287,7 @@ impl<F: Fetch> Keeper<F> {
                     show.truncate(40)
                 }
                 Ok(Ask::Another(v)) => { let _ = self.make(&v); tell(News::Disc(v)) }
+                Ok(Ask::Old { year, index }) => { let result = self.make_old(year, &index).map_err(|e| e.to_string()); tell(News::Old { year, result }) }
                 Ok(Ask::Party { year, name, version }) => {
                     let p = Party::new(&self.store, year, &name, version);
                     tell(p.entries(self.library.as_ref(), None));

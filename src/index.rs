@@ -1,16 +1,18 @@
 //! A searchable list of everything in the library. It can always be made again, so it has its own file.
-use crate::{discs::title_key, folders::{is_top, short, Copy}, model::{Entry, Kind, Release}, party::{competition, repair, series, spot}, store::version_number, titles::sources};
+use crate::{dates::title, discs::title_key, folders::{is_top, short, Copy}, model::{Entry, Kind, Release}, old::{Game, OfYear}, party::{competition, holds_parties, repair, series, spot}, store::version_number, titles::sources};
 use anyhow::{Context, Result};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OpenFlags, OptionalExtension};
 use std::{collections::{HashMap, HashSet}, fs, path::Path, time::Duration};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
-pub struct Index(Connection);
+pub struct Index(pub(crate) Connection);
 
 /// Change this when what is stored changes, and the index will be made again.
 const FORMAT: u32 = 3;
 /// Items shown at once.
 pub const MOST: usize = 200;
+/// Marks a family that takes in every spelling of a game's title.
+const SPELT: &str = "any spelling of ";
 /// Groups shown above them.
 const MOST_GROUPS: usize = 8;
 
@@ -21,6 +23,12 @@ pub enum Query {
     Group { name: String, kind: Option<Kind> },
     /// Every version of a game.
     Versions(String),
+    /// Every version of a game, however its title is spelt.
+    Title(String),
+    /// The years an old disk can be made from.
+    OldYears,
+    /// Demos and games from a year, the best first.
+    From { year: i32, kind: Option<Kind> },
     /// One year's competitions, or the newest year's for 0.
     Year(i32),
     /// The other years of a competition.
@@ -82,6 +90,10 @@ impl Index {
         // Searches carry on while a collection is being written.
         c.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
         c.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;")?;
+        // Later additions don't need everything read again.
+        c.execute_batch("CREATE TABLE IF NOT EXISTS tunes(collection TEXT, path TEXT, title TEXT, year INTEGER, maker TEXT, PRIMARY KEY(collection, path)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS dates(family TEXT PRIMARY KEY, title TEXT, year INTEGER, maker TEXT) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS dates_by_year ON dates(year);")?;
         if used { c.query_row("SELECT count(*) FROM sources", [], |_| Ok(()))?; return Ok(Index(c)) }
         c.execute_batch(&format!("BEGIN;
             CREATE TABLE IF NOT EXISTS sources(collection TEXT PRIMARY KEY, mark TEXT NOT NULL);
@@ -183,6 +195,7 @@ impl Index {
         let t = rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)?;
         t.execute_batch(COMBINE)?;
         list_competitions(&t)?;
+        t.execute("DELETE FROM notes WHERE name = 'dated'", [])?;
         t.commit()?;
         self.0.execute_batch("DROP TABLE temp.lists; PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
@@ -191,6 +204,39 @@ impl Index {
     /// The key a release has now, if it has changed since it was known by this one.
     pub fn new_key(&self, old: &str) -> Option<String> { self.0.query_row("SELECT new FROM renamed WHERE old = ?", [old], |r| r.get(0)).optional().ok()? }
     pub fn count(&self) -> usize { self.0.query_row("SELECT count(*) FROM releases", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize }
+
+    pub fn set_year(&self, game: &str, year: i32, maker: &str) -> Result<()> {
+        self.0.prepare_cached("INSERT OR REPLACE INTO dates VALUES(?, ?, ?, ?)")?.execute(params![family(Kind::Game, game), title(game), year, maker])?;
+        Ok(())
+    }
+    /// What an old disk can be made from.
+    pub fn of_year(&self, year: i32) -> Result<OfYear> {
+        const RELEASE: &str = "r.key, r.kind, r.name, r.grp, r.year, r.id, r.places, 1, r.family";
+        let releases = |sql: &str, with: &[&dyn rusqlite::ToSql]| -> Result<Vec<(Release, String, String)>> {
+            let mut q = self.0.prepare(sql)?;
+            let mut rows = q.query(with)?;
+            let mut all = vec![];
+            while let Some(r) = rows.next()? { all.push((item(r)?.release, r.get(9)?, r.get(10)?)) }
+            Ok(all)
+        };
+        let games = |all: Vec<(Release, String, String)>| {
+            let mut out: Vec<Game> = vec![];
+            for (r, title, maker) in all {
+                match out.last_mut().filter(|g| g.title == title) { Some(g) => g.versions.push(r), None => out.push(Game { title, maker, versions: vec![r] }) }
+            }
+            out
+        };
+        let demos = releases(&format!("SELECT {RELEASE}, '', '' FROM releases r WHERE r.kind = ? AND r.year = ?"), &[&(Kind::Demo as i64), &year])?.into_iter().map(|d| d.0)
+            // An entry that nobody has found the title of. If it has one, it is in another folder too.
+            .filter(|r| r.id.is_some() || r.entries.iter().any(|e| !holds_parties(&e.collection))).collect();
+        let mut dated = games(releases(&format!("SELECT {RELEASE}, d.title, d.maker FROM dates d JOIN releases r ON r.family = d.family WHERE d.year = ? ORDER BY d.title"), &[&year])?);
+        dated.sort_by_key(|g| std::cmp::Reverse(g.versions.len()));
+        // There are too many to read them all.
+        let undated = games(releases(&format!("SELECT {RELEASE}, u.family, '' FROM (SELECT family FROM releases WHERE kind = ? GROUP BY family HAVING max(year) = 0 AND family NOT IN (SELECT family FROM dates) ORDER BY random() LIMIT 100) u JOIN releases r ON r.family = u.family ORDER BY u.family"), &[&(Kind::Game as i64)])?);
+        Ok(OfYear { demos, games: dated, undated })
+    }
+    /// The year a game came out, if its music says.
+    pub fn year_of(&self, game: &str) -> Option<i32> { self.0.query_row("SELECT year FROM dates WHERE family = ?", [family(Kind::Game, game)], |r| r.get(0)).optional().ok()? }
 
     // Looking
 
@@ -211,6 +257,34 @@ impl Index {
                 competitions.retain(|c| competition(c.year, &c.name) != competition(*year, name));
                 Ok(Found { competitions, ..Default::default() })
             }
+            Query::Title(name) => {
+                let (items, all_items) = self.items("r.kind = ?1 AND (r.family = ?2 OR r.family IN (SELECT family FROM dates WHERE title = ?3))", vec![(Kind::Game as i64).into(), family(Kind::Game, name).into(), title(name).into()], "0", None, usize::MAX, false)?;
+                Ok(Found { items, all_items, ..Default::default() })
+            }
+            Query::OldYears => {
+                let years = self.0.prepare("SELECT year FROM releases WHERE kind = ? AND year > 0 GROUP BY year HAVING count(*) >= 3 ORDER BY year DESC")?.query_map([Kind::Demo as i64], |r| r.get(0))?.flatten().collect();
+                Ok(Found { years, ..Default::default() })
+            }
+            Query::From { year, kind: Some(k) } if !matches!(k, Kind::Demo | Kind::Game) => {
+                let (items, all_items) = self.items("r.year = ?1", vec![(*year).into()], "0", Some(*k), MOST, false)?;
+                Ok(Found { items, all_items, ..Default::default() })
+            }
+            Query::From { year, kind } => {
+                let y = self.of_year(*year)?;
+                let mut demos = y.demos;
+                demos.sort_by_cached_key(|r| (std::cmp::Reverse(r.rating_hint()), plain(&r.name)));
+                let wanted = |k| kind.is_none_or(|w| w == k);
+                let mut demos = demos.into_iter().filter(|_| wanted(Kind::Demo)).map(|release| Item { release, versions: 1, family: String::new() }).collect::<Vec<_>>().into_iter();
+                let mut games = y.games.into_iter().filter(|_| wanted(Kind::Game)).filter_map(|g| {
+                    let release = g.versions.iter().min_by_key(|r| r.name.len())?.clone();
+                    Some(Item { family: format!("{SPELT}{}", release.name), versions: g.versions.len(), release })
+                }).collect::<Vec<_>>().into_iter();
+                let all_items = demos.len() + games.len();
+                // They take turns, so neither is far down.
+                let items = std::iter::from_fn(|| match (games.next(), demos.next()) { (None, None) => None, (g, d) => Some(g.into_iter().chain(d)) }).flatten().take(MOST).collect();
+                Ok(Found { items, all_items, ..Default::default() })
+            }
+            Query::Versions(family) if family.starts_with(SPELT) => self.look(&Query::Title(family[SPELT.len()..].into())),
             Query::Versions(family) => {
                 let (items, all_items) = self.items("r.family = ?1", vec![family.clone().into()], "0", None, usize::MAX, false)?;
                 Ok(Found { items, all_items, ..Default::default() })
@@ -364,6 +438,7 @@ fn fits(text: &str, words: &[&str], name: &str) -> Option<u8> {
 fn empty(t: &Connection, collection: &str) -> Result<()> {
     t.execute("DELETE FROM copies WHERE collection = ?", [collection])?;
     t.execute("DELETE FROM files WHERE collection = ?", [collection])?;
+    t.execute("DELETE FROM tunes WHERE collection = ?", [collection])?;
     let mut q = t.prepare("SELECT DISTINCT collection FROM titles")?;
     let all: Vec<String> = q.query_map([], |r| r.get(0))?.flatten().collect();
     for c in all.iter().filter(|c| *c == collection || sources(c).contains(&collection)) { t.execute("DELETE FROM titles WHERE collection = ?", [c])?; }

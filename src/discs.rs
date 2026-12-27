@@ -4,8 +4,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, HashSet}, sync::LazyLock};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Pick { pub key: String, pub reason: String }
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pick { pub key: String, pub reason: String, /** Of the same game, on an old disk. */ #[serde(default)] pub versions: usize }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Disc {
@@ -24,11 +24,11 @@ pub trait Source {
 /// Small random numbers; nothing here needs better ones.
 pub struct Rng(pub u64);
 impl Rng {
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (self.0 >> 33) as usize % n
     }
-    fn shuffle<T>(&mut self, v: &mut [T]) { for i in (1..v.len()).rev() { v.swap(i, self.below(i + 1)) } }
+    pub fn shuffle<T>(&mut self, v: &mut [T]) { for i in (1..v.len()).rev() { v.swap(i, self.below(i + 1)) } }
 }
 
 /// The same day a year earlier.
@@ -61,7 +61,7 @@ pub fn make_disc(all: &[Release], liked: &HashSet<String>, seen: &HashSet<String
             pool.sort_by_key(|r| (disc.seen.contains(&r.key), n == 2 && fan(r)));
             let Some((r, reason)) = pool.into_iter().find_map(|r| Some((r, suits(r, n == 1 && fan(r), source, today)?))) else { continue };
             disc.seen.insert(r.key.clone());
-            disc.picks.push(Pick { key: r.key.clone(), reason });
+            disc.picks.push(Pick { key: r.key.clone(), reason, ..Default::default() });
             break;
         }
     }

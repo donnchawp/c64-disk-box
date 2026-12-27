@@ -4,7 +4,7 @@ export { Do }
 export struct SetupRow { name: string, about: string, fixed: bool }
 export struct KindRow { kind: string, setup: string }
 export struct FileRow { name: string, disk: int }
-export enum Page { mixed, box, tiles, versions, settings, disks, empty, found, group, competitions }
+export enum Page { mixed, box, tiles, versions, settings, disks, empty, found, group, competitions, old }
 
 component Chip inherits Rectangle {
     in property <string> text; in property <bool> on; callback clicked;
@@ -145,6 +145,15 @@ export component App inherits Window {
     callback set-group-kind(int);
     callback open(string);
     callback open-competitions();
+    /// The year of the old disk that is open, or 0.
+    in property <int> old-year;
+    in property <[string]> old-years;
+    in-out property <string> old-year-text;
+    in property <string> old-summary;
+    in property <[Line]> old-lines;
+    callback open-old();
+    callback make-old(int);
+    callback surprise();
     callback set-year(int);
     callback back();
     callback another();
@@ -190,8 +199,8 @@ export component App inherits Window {
                     shelf := VerticalLayout {
                         alignment: start; spacing: 2px;
                         for b in boxes: BoxView {
-                            box: b; open: b.opens ? page == Page.competitions : b.name == root.open-box; selected: root.selected;
-                            toggle => { if (b.opens) { root.open-competitions(); } else { root.open-box = root.open-box == b.name ? "" : b.name; } }
+                            box: b; open: b.opens == 1 ? page == Page.competitions : b.opens == 2 ? page == Page.old : b.name == root.open-box; selected: root.selected;
+                            toggle => { if (b.opens == 1) { root.open-competitions(); } else if (b.opens == 2) { root.open-old(); } else { root.open-box = root.open-box == b.name ? "" : b.name; } }
                             pick(id) => { root.open(id); }
                         }
                     }
@@ -216,17 +225,29 @@ export component App inherits Window {
                         padding: 32px; spacing: 24px; alignment: start;
                         HorizontalLayout {
                             width: 892px; spacing: 10px;
+                            if old-year > 0 && can-go-back: VerticalLayout { alignment: center; Btn { strong: false; text: "Back"; clicked => { root.back(); } } }
                             Heading { text: heading; }
                             VerticalLayout { alignment: center; Mark { shape: "★"; on: disc-starred; lit: #c08a00; label: "Favourite this disk"; tip: disc-starred ? "Remove disk from favourites" : "Add disk to favourites"; clicked => { root.star-disc(); } } }
                             Rectangle { horizontal-stretch: 1; }
-                            Btn { strong: false; text: "Open the whole box"; clicked => { root.open-box-page(); } }
+                            Btn { strong: false; text: old-year > 0 ? "More from " + old-year : "Open the whole box"; clicked => { root.open-box-page(); } }
                             if !kept: Btn { strong: false; enabled: !busy; text: busy ? "Making a disk…" : "Make me another disk"; clicked => { root.another(); } }
                         }
                         if email == "": Rectangle {
                             width: 892px; height: 50px; border-radius: 5px; background: #dfe3f5;
                             HorizontalLayout { padding-left: 14px; padding-right: 8px; spacing: 10px; Text { text: "Screenshots, ratings and dates come from CSDb, which asks for your e-mail address."; color: C.ink; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; } VerticalLayout { alignment: center; Btn { text: "Add it"; clicked => { root.open-settings(); } } } }
                         }
-                        HorizontalLayout {
+                        if old-year > 0: VerticalLayout {
+                            spacing: 14px;
+                            for part in [{ name: "Demos", kind: "Demo" }, { name: "Games", kind: "Game" }]: VerticalLayout {
+                                spacing: 10px;
+                                Head2 { text: part.name; }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    for p in picks: Rectangle { visible: p.kind == part.kind; width: self.visible ? 302px : 0px; height: self.visible ? op.preferred-height : 0px; op := Pick { x: 0; shot-width: 288px; tile: p; } }
+                                }
+                            }
+                        }
+                        if old-year == 0: HorizontalLayout {
                             spacing: 28px; alignment: start;
                             VerticalLayout {
                                 spacing: 24px; alignment: start;
@@ -328,6 +349,22 @@ export component App inherits Window {
                         Plain { text: year-summary; }
                     }
                     Lines { lines: year-lines; stamp: year-stamp; }
+                }
+                VerticalLayout {
+                    visible: page == Page.old; width: 100%; height: 100%;
+                    VerticalLayout {
+                        padding: 32px; padding-bottom: 10px; spacing: 12px; vertical-stretch: 0;
+                        Heading { text: "Old disks"; }
+                        Plain { text: "Three demos and three games from any year in your library. Every disk is different."; }
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            ComboBox { width: 96px; model: old-years; current-value <=> root.old-year-text; }
+                            Btn { enabled: !busy && old-years.length > 0; text: busy ? "Making a disk…" : "Make me a disk"; clicked => { root.make-old(root.old-year-text.to-float()); } }
+                            Btn { strong: false; enabled: !busy && old-years.length > 0; text: "Surprise me"; clicked => { root.surprise(); } }
+                        }
+                        if old-summary != "": Plain { text: old-summary; }
+                    }
+                    Lines { lines: old-lines; }
                 }
                 if page == Page.empty: VerticalLayout {
                     padding: 60px; spacing: 14px; alignment: center;

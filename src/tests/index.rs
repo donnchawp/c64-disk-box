@@ -215,3 +215,58 @@ fn competitions_are_found_by_name_and_year_and_know_their_other_years() {
     let others = |year, name: &str| names(&i.look(&Query::Series { year, name: name.into() }).unwrap()).into_iter().map(|c| c.0).collect::<Vec<_>>();
     assert_eq!((others(2026, "X2026"), others(2021, "Transmission64"), others(2020, "BCC Party #14"), others(1998, "No Syntax")), (vec![1996], vec![2023], vec![2021], vec![]));
 }
+
+#[test]
+fn a_year_has_its_demos_and_dated_games() {
+    let (_d, i) = index(&[("CSDB-games", &[("The Last Ninja +4", "Triad"), ("Last Ninja", "Ikari"), ("Commando", "Triad"), ("Mystery", "Triad"), ("Listed", "Triad")])], &[entry("CSDB-games", "A/Triad/Listed", 5, "Listed", "Triad", 2026)]);
+    let demos: Vec<Copy> = [("Old", 1987), ("Older", 1986)].map(|(n, year)| Copy { year, ..copy(&format!("{year}/Light/{n}"), n, "Light") }).into();
+    i.replace("CSDB-demos-year", "1", &demos).unwrap();
+    // Nobody could say what this entry is called.
+    i.replace("CSDB-demos-year-party-group", "1", &[Copy { year: 1987, title: None, label: "Party, Demo".into(), ..copy("1987/Party/Demo/01. Light", "", "Light") }]).unwrap();
+    i.combine(&[entry("CSDB-games", "A/Triad/Listed", 5, "Listed", "Triad", 2026)]).unwrap();
+    for (name, year) in [("Last Ninja", 1987), ("The Last Ninja", 1987), ("Commando", 1985)] { i.set_year(name, year, "System 3").unwrap() }
+    let y = i.of_year(1987).unwrap();
+    assert_eq!(y.demos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Old"]);
+    assert_eq!(y.games.iter().map(|g| (g.maker.as_str(), g.versions.len())).collect::<Vec<_>>(), [("System 3", 2)]);
+    // One known to be from another year isn't undated.
+    assert_eq!(y.undated.iter().map(|g| g.versions[0].name.as_str()).collect::<Vec<_>>(), ["Mystery"]);
+}
+
+fn with_years() -> (tempfile::TempDir, Index) {
+    let (d, i) = index(&[("CSDB-games", &[("Last Ninja", "A"), ("The Last Ninja", "B"), ("Commando", "A"), ("Commando", "B"), ("Commando", "C"), ("Lone", "A")])], &[]);
+    let of = |year: i32, n: usize| (0..n).map(move |x| Copy { year, ..copy(&format!("{year}/G/Demo {year} {x}"), &format!("Demo {year} {x}"), "G") });
+    i.replace("CSDB-demos-year", "1", &of(1988, 3).chain(of(1990, 4)).chain(of(1991, 2)).collect::<Vec<_>>()).unwrap();
+    i.replace("CSDB-demos-rating-year-group", "1", &[Copy { year: 1988, ..copy("9/1988/G/Demo 1988 2", "Demo 1988 2", "G") }]).unwrap();
+    i.combine(&[]).unwrap();
+    for (g, y) in [("Commando", 1988), ("Lone", 1988), ("Last Ninja", 1987), ("The Last Ninja", 1987)] { i.set_year(g, y, "").unwrap() }
+    (d, i)
+}
+
+#[test]
+fn only_years_with_enough_for_a_disk_are_offered() {
+    let (_d, i) = with_years();
+    assert_eq!(i.look(&Query::OldYears).unwrap().years, [1990, 1988]);
+}
+
+#[test]
+fn a_years_list_starts_with_its_best() {
+    let (_d, i) = with_years();
+    let list = |kind| { let f = i.look(&Query::From { year: 1988, kind }).unwrap(); (f.all_items, f.items.into_iter().map(|i| (i.release.name, i.versions)).collect::<Vec<_>>()) };
+    let (all, items) = list(None);
+    assert_eq!((all, items.len()), (5, 5));
+    assert_eq!(items[..2], [("Commando".to_string(), 3), ("Demo 1988 2".to_string(), 1)]);
+    assert_eq!(list(Some(Kind::Game)).1.len(), 2);
+    i.replace("CSDB-graphics-year", "1", &[Copy { year: 1988, ..copy("1988/G/Face", "Face", "G") }]).unwrap();
+    i.combine(&[]).unwrap();
+    assert_eq!(list(Some(Kind::Graphics)).1, [("Face".to_string(), 1)]);
+}
+
+#[test]
+fn every_spelling_of_a_game_is_among_its_versions() {
+    let (_d, i) = with_years();
+    let all = |name: &str| i.look(&Query::Title(name.into())).unwrap().items.len();
+    assert_eq!((all("Last Ninja"), all("Commando +3")), (2, 3));
+    // A line in a year's list opens as many as it says.
+    let line = i.look(&Query::From { year: 1987, kind: None }).unwrap().items.remove(0);
+    assert_eq!((line.versions, i.look(&Query::Versions(line.family)).unwrap().items.len()), (2, 2));
+}

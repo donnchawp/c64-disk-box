@@ -2,6 +2,7 @@
 use crate::{discs::{competitions, Disc}, model::Release, party::{competition, spot}, store::Store};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Which disc to open.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -10,12 +11,18 @@ pub enum What {
     /// `version` is the update whose entries are new, if it was opened from one.
     Party { #[serde(default)] year: i32, name: String, #[serde(default)] version: Option<String> },
     Kept(String),
+    /// A disk made from one year of the library.
+    Old(i32),
     Favourites,
 }
 
 /// A starred disc, exactly as it was.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Kept { pub what: What, pub title: String, pub disc: Disc }
+pub struct Kept { pub what: What, pub title: String, pub disc: Disc, /** What is on an old disk. Mixed disks find theirs in their update. */ #[serde(default)] pub releases: Vec<Release> }
+
+/// The last disk made from a year. It has its releases, so it opens without the drive or the index.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OldDisk { /** In milliseconds. */ pub made: u64, pub disc: Disc, pub releases: Vec<Release> }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Disk { pub title: String, pub subtitle: String, pub what: What }
@@ -24,11 +31,13 @@ pub struct DiskBox { pub name: String, pub disks: Vec<Disk> }
 
 pub const DISCS: &str = "starred disc";
 pub const RELEASES: &str = "starred release";
+pub const OLD: &str = "old disk";
 
 /// Favourites, then each year's mixed discs and competitions, newest first.
 pub fn boxes(s: &Store, search: &str) -> Vec<DiskBox> {
     let mut favourites: Vec<Disk> = s.all::<Kept>(DISCS).into_iter().map(|(key, k)| match k.what {
         What::Mixed(_) => Disk { title: k.title, subtitle: "Kept mixed disk".into(), what: What::Kept(key) },
+        What::Old(_) => Disk { title: k.title, subtitle: "Kept old disk".into(), what: What::Kept(key) },
         what => Disk { title: k.title, subtitle: "Competition".into(), what },
     }).collect();
     let stars = s.all::<Release>(RELEASES).len();
@@ -103,6 +112,26 @@ pub fn follow(s: &Store, new_key: &dyn Fn(&str) -> Option<String>) -> Result<Vec
         s.put("disk in use", &copy, &out)?;
         moved.push((key, new));
     }
+    // Old disks hold their own releases. The worker or the window may change them meanwhile.
+    let olds: Vec<(&str, String, Disc, Vec<Release>)> = s.all::<OldDisk>(OLD).into_iter().map(|(k, d)| (OLD, k, d.disc, d.releases))
+        .chain(s.all::<Kept>(DISCS).into_iter().map(|(k, d)| (DISCS, k, d.disc, d.releases)).filter(|d| !d.3.is_empty())).collect();
+    for (space, key, disc, releases) in olds {
+        let new: HashMap<String, String> = releases.iter().map(|r| &r.key).chain(&disc.seen).filter_map(|k| Some((k.clone(), new_key(k)?))).collect();
+        if new.is_empty() { continue }
+        let rename = |disc: &mut Disc, releases: &mut Vec<Release>| {
+            for r in releases {
+                let Some(n) = new.get(&r.key) else { continue };
+                r.key = n.clone();
+                r.id = n.parse().ok().or(r.id);
+                for e in &mut r.entries { e.id = r.id }
+            }
+            for p in &mut disc.picks { if let Some(n) = new.get(&p.key) { p.key = n.clone() } }
+            disc.seen = disc.seen.drain().map(|k| new.get(&k).cloned().unwrap_or(k)).collect();
+            true
+        };
+        if space == OLD { s.change(space, &key, |d: &mut OldDisk| rename(&mut d.disc, &mut d.releases))? } else { s.change(space, &key, |k: &mut Kept| rename(&mut k.disc, &mut k.releases))? }
+        moved.extend(releases.iter().filter_map(|r| Some((r.key.clone(), new.get(&r.key)?.clone()))));
+    }
     // Everything else the person has decided about a release. Saves also name the file.
     for space in ["release setup", "disks", "saved disk"] {
         for (old, value) in s.all::<serde_json::Value>(space) {
@@ -130,11 +159,23 @@ fn toggle<T: Serialize>(s: &Store, space: &str, key: &str, value: &T) -> Result<
 pub fn star_mixed(s: &Store, version: &str) -> Result<bool> {
     let disc: Disc = s.get("disc", version).context("no disc yet")?;
     let seen = s.versions().into_iter().find(|v| v.0 == version).map(|v| v.1).unwrap_or_default();
-    toggle(s, DISCS, &mixed_key(version, &disc), &Kept { what: What::Mixed(version.into()), title: pretty(&seen), disc })
+    toggle(s, DISCS, &mixed_key(version, &disc), &Kept { what: What::Mixed(version.into()), title: pretty(&seen), disc, releases: vec![] })
 }
 pub fn star_party(s: &Store, year: i32, name: &str) -> Result<bool> {
     let what = What::Party { year, name: name.into(), version: None };
-    toggle(s, DISCS, &competition(year, name), &Kept { what, title: name.into(), disc: Disc::default() })
+    toggle(s, DISCS, &competition(year, name), &Kept { what, title: name.into(), disc: Disc::default(), releases: vec![] })
+}
+/// The key doesn't come from the picks, because theirs can change.
+fn old_key(year: i32, d: &OldDisk) -> String { format!("old {year} {}", d.made) }
+pub fn star_old(s: &Store, year: i32) -> Result<bool> {
+    let d: OldDisk = s.get(OLD, &year.to_string()).context("no disk yet")?;
+    toggle(s, DISCS, &old_key(year, &d), &Kept { what: What::Old(year), title: year.to_string(), disc: d.disc, releases: d.releases })
+}
+/// The years that have a disk, last made first.
+pub fn old_disks(s: &Store) -> Vec<(i32, OldDisk)> {
+    let mut all: Vec<(i32, OldDisk)> = s.all::<OldDisk>(OLD).into_iter().filter_map(|(y, d)| Some((y.parse().ok()?, d))).collect();
+    all.sort_by_key(|(_, d)| std::cmp::Reverse(d.made));
+    all
 }
 pub fn star_release(s: &Store, r: &Release) -> Result<bool> { toggle(s, RELEASES, &r.key, r) }
 
@@ -144,6 +185,7 @@ pub fn starred(s: &Store, what: &What) -> bool {
         What::Mixed(v) => s.get::<Disc>("disc", v).is_some_and(|d| s.has(DISCS, &mixed_key(v, &d))),
         What::Party { year, name, .. } => s.has(DISCS, &competition(*year, name)),
         What::Kept(key) => s.has(DISCS, key),
+        What::Old(year) => s.get::<OldDisk>(OLD, &year.to_string()).is_some_and(|d| s.has(DISCS, &old_key(*year, &d))),
         What::Favourites => false,
     }
 }

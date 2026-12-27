@@ -1,5 +1,5 @@
 use super::entry;
-use crate::{capture::Captured, discs::{Disc, Pick}, model::merge, shelf::*, store::Store};
+use crate::{capture::Captured, discs::{Disc, Pick}, model::{merge, Kind, Release}, shelf::*, store::Store};
 
 fn store() -> (tempfile::TempDir, Store) {
     let d = tempfile::tempdir().unwrap();
@@ -11,7 +11,7 @@ fn store() -> (tempfile::TempDir, Store) {
     s.put("competitions", "5.1.2", &[(2026, "Transmission64 2026")]).unwrap();
     (d, s)
 }
-fn mixed(keys: &[&str]) -> Disc { Disc { picks: keys.iter().map(|k| Pick { key: k.to_string(), reason: "Wildcard".into() }).collect(), ..Default::default() } }
+fn mixed(keys: &[&str]) -> Disc { Disc { picks: keys.iter().map(|k| Pick { key: k.to_string(), reason: "Wildcard".into(), ..Default::default() }).collect(), ..Default::default() } }
 fn look(s: &Store, search: &str) -> Vec<(String, Vec<String>)> { boxes(s, search).into_iter().map(|b| (b.name, b.disks.into_iter().map(|d| d.title).collect())).collect() }
 fn row(name: &str, disks: &[&str]) -> (String, Vec<String>) { (name.into(), disks.iter().map(|d| d.to_string()).collect()) }
 
@@ -75,4 +75,58 @@ fn competition_stars_from_older_versions_are_kept() {
     for (year, name) in [(2021, "Transmission64"), (2024, "Zoo 2024")] { assert!(starred(&s, &What::Party { year, name: name.into(), version: None }), "{name}") }
     assert_eq!(look(&s, "")[0], row("Favourites", &["Transmission64", "Zoo 2024"]));
     assert!(look(&s, "").iter().any(|b| b.0 == "Competitions 2026" && b.1.contains(&"Arok 2026".to_string())), "{:?}", look(&s, ""));
+}
+
+/// Saves a disk of one demo from 1988.
+fn old_disk(s: &Store, made: u64, name: &str) -> Release {
+    let r = Release { key: format!("0|{name}|light"), id: None, name: name.into(), group: "Light".into(), year: 1988, kind: Kind::Demo, entries: vec![] };
+    let disc = Disc { picks: vec![Pick { key: r.key.clone(), reason: "Wildcard".into(), versions: 1 }], seen: [r.key.clone(), "game commando".into()].into() };
+    s.put(OLD, "1988", &OldDisk { made, disc, releases: vec![r.clone()] }).unwrap();
+    r
+}
+
+#[test]
+fn a_starred_old_disk_outlives_the_next_one() {
+    let (_d, s) = store();
+    old_disk(&s, 1, "first");
+    assert!(star_old(&s, 1988).unwrap() && starred(&s, &What::Old(1988)));
+    old_disk(&s, 2, "second");
+    assert!(!starred(&s, &What::Old(1988)));
+    let kept = boxes(&s, "").remove(0).disks.remove(0);
+    let What::Kept(key) = kept.what else { panic!("{kept:?}") };
+    let k: Kept = s.get(DISCS, &key).unwrap();
+    assert_eq!((k.releases[0].name.as_str(), k.disc.picks[0].key.as_str()), ("first", "0|first|light"));
+}
+
+#[test]
+fn an_old_disk_follows_a_pick_whose_key_changes() {
+    let (_d, s) = store();
+    let r = old_disk(&s, 1, "first");
+    star_old(&s, 1988).unwrap();
+    let moved = follow(&s, &|k| (k == r.key).then(|| "555".to_string())).unwrap();
+    assert_eq!(moved, [(r.key.clone(), "555".to_string())]);
+    let now: OldDisk = s.get(OLD, "1988").unwrap();
+    assert_eq!((now.disc.picks[0].key.as_str(), now.releases[0].key.as_str(), now.releases[0].id), ("555", "555", Some(555)));
+    // It has still been seen, by its new name.
+    assert_eq!(now.disc.seen, ["555".to_string(), "game commando".into()].into());
+    assert!(starred(&s, &What::Old(1988)));
+    let k = s.all::<Kept>(DISCS).remove(0).1;
+    assert_eq!((k.disc, k.releases), (now.disc, now.releases));
+}
+
+#[test]
+fn disks_starred_before_this_still_open() {
+    let k: Kept = serde_json::from_str(r#"{"what":{"Mixed":"5.1.2"},"title":"26 Dec 2026","disc":{"picks":[],"seen":[]}}"#).unwrap();
+    assert_eq!(k.what, What::Mixed("5.1.2".into()));
+}
+
+#[test]
+fn a_disk_made_while_keys_are_followed_is_kept() {
+    let (_d, s) = store();
+    let old = old_disk(&s, 1, "first");
+    star_old(&s, 1988).unwrap();
+    // Meanwhile another disk is made, and the star is taken off the first.
+    follow(&s, &|k| (k == old.key).then(|| { let _ = s.remove(DISCS, "old 1988 1"); old_disk(&s, 2, "second"); "555".into() })).unwrap();
+    assert_eq!(s.get::<OldDisk>(OLD, "1988").unwrap().releases[0].name, "second");
+    assert!(!s.has(DISCS, "old 1988 1"));
 }

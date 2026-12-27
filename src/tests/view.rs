@@ -441,7 +441,7 @@ fn click(v: &View, title: &str) {
 /// Opens the page once the library has been read.
 fn at_competitions(s: &Stage, w: &World) -> Rc<View> {
     let v = w.open(Csdb::default());
-    s.until("the box", || v.window.get_boxes().iter().any(|b| b.opens));
+    s.until("the box", || v.window.get_boxes().iter().any(|b| b.opens == 1));
     s.until("the first disk", || !shown(&v).is_empty());
     v.window.invoke_open_competitions();
     s.until("this year's", || listed(&v).len() == 3);
@@ -677,7 +677,7 @@ fn a_competition_opens_without_waiting_for_csdb() {
         set_contact(&w.store(), "me@example.org").unwrap();
         let csdb = Csdb { slow: 1500, ..Default::default() };
         let v = w.open(csdb.clone());
-        s.until("the box", || v.window.get_boxes().iter().any(|b| b.opens));
+        s.until("the box", || v.window.get_boxes().iter().any(|b| b.opens == 1));
         v.window.invoke_open_competitions();
         s.until("this year's", || listed(&v).len() == 3);
         let asked = || csdb.asked.lock().unwrap().len();
@@ -782,5 +782,170 @@ fn adding_a_csdb_link_brings_a_competitions_titles_and_pictures() {
         assert!(!v.window.get_can_link() && v.window.get_party_on_csdb());
         // The favourite has its picture too.
         assert_eq!(w.store().all::<crate::model::Release>("starred release")[0].1.id, Some(5003));
+    })
+}
+
+/// Demos and dated games from 1988, and demos from 1990. All of them can be run.
+fn with_old_things() -> World {
+    let w = World::new();
+    let folders = [("CSDB-games", "Games"), ("CSDB-demos-year", "Demos"), ("HVSC-musicians", "Music")].map(|(n, f)| format!(r#"{{"name":"{n}","absoluteInstallationPath":"{f}"}}"#));
+    fs::write(w.at("home/.assembly64/persistent/artifacts.json"), format!("[{}]", folders.join(","))).unwrap();
+    for n in 0..9 { super::touch(&w.at("lib/Demos"), &format!("1988/Crew {n}/Demo {n}/a.d64")) }
+    for n in 0..3 { super::touch(&w.at("lib/Demos"), &format!("1990/Crew {n}/Later {n}/a.d64")) }
+    fs::create_dir_all(w.at("lib/Music/B/By")).unwrap();
+    for g in ["Alpha", "Amber", "Arrow", "Atlas", "Axiom", "Azure"] {
+        for by in ["Triad", "Ikari"] { super::touch(&w.at("lib/Games"), &format!("A/AAAA - AZZZ/{g}/{by}/{g}/a.d64")) }
+        fs::write(w.at("lib/Music/B/By").join(format!("{g}.sid")), super::sid(g, "1988 Thalamus")).unwrap()
+    }
+    w
+}
+fn at_old_disks(s: &Stage, w: &World) -> Rc<View> {
+    let v = w.open(Csdb::default());
+    s.until("the first disk", || !shown(&v).is_empty());
+    s.until("the years", || v.window.get_old_years().iter().count() == 2);
+    s.until("the dates", || crate::index::Index::look_at(&w.place().index()).is_ok_and(|i| i.year_of("Azure").is_some()));
+    v.window.invoke_open_old();
+    v
+}
+fn made(v: &View) -> Vec<String> { v.window.get_old_lines().iter().map(|l| l.title.to_string()).collect() }
+
+#[test]
+fn an_old_disk_is_made_opened_and_replaced() {
+    on_stage(|s| {
+        let w = with_old_things();
+        let v = at_old_disks(s, &w);
+        assert!(made(&v).is_empty());
+        v.window.invoke_make_old(1988);
+        s.until("a disk", || v.window.get_page() == Page::Mixed && shown(&v).len() == 6);
+        assert_eq!(v.window.get_old_year(), 1988);
+        assert!(v.window.get_picks().iter().all(|p| !p.reason.is_empty()));
+        let one = shown(&v);
+        v.window.invoke_star_disc();
+        v.window.invoke_another();
+        s.until("another", || shown(&v).len() == 6 && shown(&v).iter().all(|k| !one.contains(k)));
+        assert!(!v.window.get_disc_starred());
+        v.window.invoke_back();
+        assert_eq!((v.window.get_page(), made(&v)), (Page::Old, vec!["1988".to_string()]));
+        // The starred one is still in Favourites. Taking its star off goes to the newer one.
+        let kept = v.window.get_boxes().iter().next().unwrap().disks.iter().next().unwrap();
+        v.window.invoke_open(kept.id);
+        assert_eq!(shown(&v), one);
+        let newer: crate::shelf::OldDisk = w.store().get("old disk", "1988").unwrap();
+        v.window.invoke_star_disc();
+        assert_eq!(shown(&v), newer.releases.iter().map(|r| r.key.clone()).collect::<Vec<_>>());
+    })
+}
+
+#[test]
+fn surprise_me_prefers_a_year_without_a_disk() {
+    on_stage(|s| {
+        let w = with_old_things();
+        let v = at_old_disks(s, &w);
+        for n in 1..=2 {
+            v.window.invoke_open_old();
+            v.window.invoke_surprise();
+            s.until("a disk", || made(&v).len() == n && v.window.get_page() == Page::Mixed);
+        }
+    })
+}
+
+#[test]
+fn a_finished_old_disk_does_not_interrupt() {
+    on_stage(|s| {
+        let w = with_old_things();
+        let v = at_old_disks(s, &w);
+        v.window.invoke_make_old(1988);
+        v.window.invoke_open_settings();
+        s.until("a disk", || made(&v) == ["1988"]);
+        assert_eq!(v.window.get_page(), Page::Settings);
+        v.window.invoke_back();
+        assert_eq!(v.window.get_page(), Page::Old);
+        assert!(!v.window.get_busy());
+    })
+}
+
+#[test]
+fn a_saved_old_disk_opens_without_the_drive() {
+    on_stage(|s| {
+        let w = with_old_things();
+        let v = at_old_disks(s, &w);
+        v.window.invoke_make_old(1988);
+        s.until("a disk", || shown(&v).len() == 6 && v.window.get_page() == Page::Mixed);
+        let had = shown(&v);
+        v.window.invoke_back();
+        fs::rename(w.at("lib"), w.at("away")).unwrap();
+        let l = v.window.get_old_lines().iter().next().unwrap();
+        v.window.global::<Do>().invoke_open_party(l.party);
+        assert_eq!(shown(&v), had);
+        v.window.invoke_another();
+        assert!(v.window.get_status().contains("drive") && !v.window.get_busy());
+        assert_eq!(shown(&v), had);
+    })
+}
+
+#[test]
+fn more_from_a_year_and_every_version_lead_back_to_the_disk() {
+    on_stage(|s| {
+        let w = with_old_things();
+        let v = at_old_disks(s, &w);
+        v.window.invoke_make_old(1988);
+        s.until("a disk", || shown(&v).len() == 6 && v.window.get_page() == Page::Mixed);
+        let had = shown(&v);
+        v.window.invoke_open_box_page();
+        s.until("the year", || v.window.get_group_lines().iter().count() == 15);
+        v.window.invoke_set_group_kind(1);
+        s.until("its demos", || v.window.get_group_lines().iter().count() == 9);
+        v.window.invoke_back();
+        assert_eq!((v.window.get_page(), shown(&v)), (Page::Mixed, had.clone()));
+        let game = v.window.get_picks().iter().nth(3).unwrap();
+        assert_eq!(game.others, 2);
+        v.window.global::<Do>().invoke_all_versions(game.name);
+        s.until("its versions", || v.window.get_page() == Page::Versions);
+        let first = v.window.get_version_rows().iter().next().unwrap().tiles.iter().next().unwrap();
+        v.window.global::<Do>().invoke_run(first.key);
+        s.until("it runs", || v.window.get_playing());
+        v.window.invoke_close_vice();
+        v.window.invoke_back();
+        assert_eq!((v.window.get_page(), shown(&v)), (Page::Mixed, had));
+    })
+}
+
+#[test]
+fn old_disks_are_on_the_shelf_after_a_restart() {
+    on_stage(|s| {
+        let w = with_old_things();
+        let on_shelf = |v: &View| v.window.get_boxes().iter().any(|b| b.opens == 2);
+        let v = at_old_disks(s, &w);
+        v.close();
+        drop(v);
+        // Nothing has changed, so nothing is read.
+        let v = w.open(Csdb::default());
+        s.until("the box", || on_shelf(&v));
+        v.window.invoke_open_old();
+        v.window.invoke_make_old(1988);
+        s.until("a disk", || made(&v) == ["1988"]);
+        v.close();
+        drop(v);
+        fs::rename(w.at("lib"), w.at("away")).unwrap();
+        fs::remove_file(w.place().index()).unwrap();
+        let v = w.open(Csdb::default());
+        assert!(on_shelf(&v) && made(&v) == ["1988"]);
+    })
+}
+
+#[test]
+fn failing_to_make_a_disk_leaves_the_running_game_its_buttons() {
+    on_stage(|s| {
+        let w = with_old_things();
+        let v = at_old_disks(s, &w);
+        v.window.invoke_make_old(1988);
+        s.until("a disk", || shown(&v).len() == 6 && v.window.get_page() == Page::Mixed);
+        v.window.global::<Do>().invoke_run(shown(&v)[0].as_str().into());
+        assert!(v.window.get_playing());
+        fs::rename(w.at("lib"), w.at("away")).unwrap();
+        v.window.invoke_another();
+        assert!(v.window.get_status().contains("drive") && v.window.get_playing());
+        v.window.invoke_close_vice();
+        assert!(!v.window.get_playing());
     })
 }
