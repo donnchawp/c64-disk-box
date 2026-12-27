@@ -100,7 +100,8 @@ impl Assembly {
         let Some(file) = &self.lock else { return true };
         if self.held.is_none() {
             if let Some(d) = file.parent() { let _ = fs::create_dir_all(d); }
-            self.held = File::options().create(true).append(true).open(file).ok().filter(|f| f.try_lock().is_ok());
+            // Windows doesn't lock a file that can only be added to.
+            self.held = File::options().create(true).read(true).append(true).open(file).ok().filter(|f| f.try_lock().is_ok());
         }
         self.held.is_some()
     }
