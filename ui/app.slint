@@ -356,7 +356,7 @@ export component App inherits Window {
                         padding: 32px; padding-bottom: 10px; spacing: 12px; vertical-stretch: 0;
                         HorizontalLayout {
                             spacing: 8px;
-                            Heading { text: "All competitions"; horizontal-stretch: 1; }
+                            Heading { text: "Competitions"; horizontal-stretch: 1; }
                             if older > 0: Btn { strong: false; text: "‹ " + older; clicked => { root.set-year(older); } }
                             ComboBox { width: 96px; model: years; current-value <=> root.year-text; selected(y) => { root.set-year(y.to-float()); } }
                             if newer > 0: Btn { strong: false; text: newer + " ›"; clicked => { root.set-year(newer); } }
@@ -369,7 +369,7 @@ export component App inherits Window {
                     visible: page == Page.old; width: 100%; height: 100%;
                     VerticalLayout {
                         padding: 32px; padding-bottom: 10px; spacing: 12px; vertical-stretch: 0;
-                        Heading { text: "Old disks"; }
+                        Heading { text: "Disks"; }
                         Plain { text: "Three demos and three games from any year in your library. Every disk is different."; }
                         HorizontalLayout {
                             spacing: 8px; alignment: start;

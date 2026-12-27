@@ -508,7 +508,7 @@ fn going_back_from_a_competition_returns_to_where_it_was_opened() {
         v.window.invoke_back();
         assert_eq!((v.window.get_page(), listed(&v).len()), (Page::Competitions, 3));
         // From a search it goes back to the results, and clearing the search still leads to the disk.
-        let mixed = v.window.get_boxes().iter().find(|b| b.name.starts_with("Mixed")).unwrap().disks.row_data(0).unwrap();
+        let mixed = v.window.get_boxes().iter().find(|b| b.name == "What's new").unwrap().disks.row_data(0).unwrap();
         v.window.invoke_open(mixed.id);
         typed(&v, "zoo");
         s.until("results", || found(&v).len() > 2 && v.window.get_found_lines().row_data(0).unwrap().header == "Competitions (2)");
@@ -521,6 +521,48 @@ fn going_back_from_a_competition_returns_to_where_it_was_opened() {
         v.window.invoke_star_disc();
         assert_eq!(w.store().all::<Kept>("starred disc").len(), 1);
         assert!(matches!(w.store().all::<Kept>("starred disc")[0].1.what, crate::shelf::What::Mixed(_)));
+    })
+}
+
+/// The latest update brought five of the six entries in Zoo 2026.
+fn with_new_entries() -> World {
+    let w = with_competitions();
+    let entries = (1..=5).map(|i| super::entry("CSDB-music-year-party-group", &format!("2026/Zoo 2026/C64 Music/0{i}. Group{i}"), 0, &format!("Group{i}"), &format!("Group{i}"), 2026)).map(|e| crate::model::Entry { version: "5.1.2".into(), id: None, ..e }).collect();
+    w.store().add(&crate::capture::Captured { version: "5.1.2".into(), collection: "CSDB-music-year-party-group".into(), seen: crate::capture::day(SystemTime::now()), entries }).unwrap();
+    w
+}
+
+#[test]
+fn competitions_with_new_entries_say_so_in_the_list() {
+    on_stage(|s| {
+        let w = with_new_entries();
+        let v = at_competitions(s, &w);
+        let new = || v.window.get_year_lines().iter().filter(|l| l.fresh).map(|l| l.title.to_string()).collect::<Vec<_>>();
+        assert_eq!(new(), ["Zoo 2026"]);
+    })
+}
+
+#[test]
+fn a_competition_marks_its_new_entries_wherever_it_is_opened() {
+    on_stage(|s| {
+        let w = with_new_entries();
+        let v = at_competitions(s, &w);
+        let marked = |from: &str| {
+            s.until(from, || v.window.get_heading() == "Zoo 2026" && tiles(&v).len() == 6);
+            v.window.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).filter(|t| t.is_new).count()
+        };
+        click(&v, "Zoo 2026");
+        assert_eq!(marked("from the list"), 5);
+        v.window.invoke_star_disc();
+        let on_shelf = |name: &str| v.window.get_boxes().iter().find(|b| b.name == name).unwrap().disks.iter().find(|d| d.title == "Zoo 2026").unwrap().id;
+        for from in ["What's new", "Favourites"] {
+            v.window.invoke_open_competitions();
+            v.window.set_open_box(from.into());
+            v.window.invoke_open(on_shelf(from));
+            assert_eq!(marked(from), 5, "{from}");
+            // Its box stays open, with the disk pulled out.
+            assert_eq!((v.window.get_open_box().as_str(), v.window.get_selected()), (from, on_shelf(from)));
+        }
     })
 }
 
@@ -725,7 +767,7 @@ fn the_first_disk_arriving_does_not_take_anyone_off_the_competitions_page() {
         let w = with_competitions();
         let v = w.open(Csdb::default());
         v.window.invoke_open_competitions();
-        s.until("the first disk", || v.window.get_boxes().iter().any(|b| b.name.starts_with("Mixed")));
+        s.until("the first disk", || v.window.get_boxes().iter().any(|b| b.name == "What's new"));
         s.run(100);
         assert_eq!(v.window.get_page(), Page::Competitions);
     })

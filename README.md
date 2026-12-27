@@ -24,11 +24,11 @@ The first time you open it, macOS will ask if it can use your Documents folder, 
 
 ## Using it
 
-- Your disks are in **boxes** on the left. There's one for favourites, then mixed disks and competitions by year.
+- **What's new** on the left has everything from the latest Assembly64 update: a mixed disk, and any competitions that got new entries. The next update takes its place, so star a disk if you want to keep it.
 - **★** keeps a release, or a whole disk, in your favourites.
 - **♥** is for groups. If you like a group, new disks will try to include one of their games.
 - **Find anything** at the top left searches your disks, the competitions and your whole Assembly64 library by name or group. Click a group to see everything they did. It works offline.
-- **All competitions** shows every competition in your library, a year at a time. Open one to see who came where, and to get to the same party in other years.
+- **Competitions** shows every competition in your library, a year at a time. Open one to see who came where, and to get to the same party in other years. If the latest update added to one, it says **New** beside it.
 - **Run** starts VICE. Use the arrow beside it to pick a different setup, and it'll remember that for the release.
 - **Disk 1, Disk 2…** along the bottom swap disks while a demo is running. If they're in the wrong order, click **Fix disks**.
 - **↗** opens the release or competition on CSDb in your browser.
@@ -43,9 +43,9 @@ Some demos come with a `.reu` file, which is what goes in a memory expansion. VI
 
 Open the app after Assembly64 updates, before you restart Assembly64. It clears its update lists when it starts. If you forget, the app works out what it can from the library.
 
-## Old disks
+## Disks from any year
 
-Pick a year, or let the app pick one, and it makes a disk of three demos and three games from your library. It goes for cracked games where it can, because you get the intros too. Sometimes those are better than the game! Each game links to all the other versions you have.
+Click **Disks**, then pick a year, or let the app pick one, and it makes a disk of three demos and three games from your library. It goes for cracked games where it can, because you get the intros too. Sometimes those are better than the game! Each game links to all the other versions you have.
 
 The library doesn't say when a game came out, so the app looks for its music in the HVSC collections and uses the year from that. It's wrong now and then, and a game with no date might turn up as a surprise.
 
