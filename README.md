@@ -1,6 +1,6 @@
 # C64 Disk Box
 
-I used to swap C64 disks with friends years ago. These days I use [Assembly64](https://hackerswithstyle.se/assembly/), and it has more C64 stuff than I'll ever get through, but when it updates I find it hard to see what's new.
+I used to swap C64 disks with friends years ago. These days I use [Assembly64](https://assembly64.hackerswithstyle.se/assembly/index.html), and it has more C64 stuff than I'll ever get through, but when it updates I find it hard to see what's new.
 
 So this makes me a disk. Every time Assembly64 updates you get one demo, two games and a note, like a friend used to send. Click a picture and it runs in [VICE](https://vice-emu.sourceforge.io/).
 
@@ -24,11 +24,12 @@ The first time you open it, macOS will ask if it can use your Documents folder, 
 
 ## Using it
 
-- Your disks are in **boxes** on the left. There's one for favourites, then mixed disks and competitions by year.
+- **What's new** on the left has everything from the latest Assembly64 update: a mixed disk, and any competitions that got new entries. The next update takes its place, so star a disk if you want to keep it.
 - **★** keeps a release, or a whole disk, in your favourites.
 - **♥** is for groups. If you like a group, new disks will try to include one of their games.
-- **Find anything** at the top left searches your disks, the competitions and your whole Assembly64 library by name or group. Click a group to see everything they did. It works offline.
-- **All competitions** shows every competition in your library, a year at a time. Open one to see who came where, and to get to the same party in other years.
+- **Click a group's name** anywhere to see everything of theirs in your library.
+- **Find anything** at the top left searches your disks, the competitions and your whole Assembly64 library by name or group. It works offline.
+- **Competitions** shows every competition in your library, a year at a time. Open one to see who came where, and to get to the same party in other years. If the latest update added to one, it says **New** beside it.
 - **Run** starts VICE. Use the arrow beside it to pick a different setup, and it'll remember that for the release.
 - **Disk 1, Disk 2…** along the bottom swap disks while a demo is running. If they're in the wrong order, click **Fix disks**.
 - **↗** opens the release or competition on CSDb in your browser.
@@ -43,9 +44,9 @@ Some demos come with a `.reu` file, which is what goes in a memory expansion. VI
 
 Open the app after Assembly64 updates, before you restart Assembly64. It clears its update lists when it starts. If you forget, the app works out what it can from the library.
 
-## Old disks
+## Disks from any year
 
-Pick a year, or let the app pick one, and it makes a disk of three demos and three games from your library. It goes for cracked games where it can, because you get the intros too. Sometimes those are better than the game! Each game links to all the other versions you have.
+Click **Disks**, then pick a year, or let the app pick one, and it makes a disk of three demos and three games from your library. It goes for cracked games where it can, because you get the intros too. Sometimes those are better than the game! Each game links to all the other versions you have.
 
 The library doesn't say when a game came out, so the app looks for its music in the HVSC collections and uses the year from that. It's wrong now and then, and a game with no date might turn up as a surprise.
 
@@ -71,7 +72,11 @@ The screenshots, ratings and dates come from [CSDb](https://csdb.dk). [Their rul
 
 The app only asks for what you're looking at, one request at a time with a second between them, and it keeps the answers. The service is for personal, non-profit use, so please don't be mean to it.
 
-Assembly64 only gives out CSDb numbers for its latest update, so most competitions won't have screenshots when you open them. Click **Add CSDb link** on the competition's page to fix that. Paste in the address of the event on CSDb, or any release from it, or type the event's number. The app checks that it's the right party and year.
+To get a screenshot, the app needs the release's number on CSDb, and your library only has those for the latest update. For everything else it asks Assembly64's server, which Scooby kindly let me use. It sends the name and group of the release you're looking at, and nothing about you. That's one request at a time with a second between them too, and nothing is sent until you've added your e-mail address.
+
+If it can't be sure which release is the right one, you won't get a screenshot. I'd rather that than the wrong picture.
+
+Competitions are found the same way, from the entries. If one isn't, click **Add CSDb link** on the competition's page. Paste in the address of the event on CSDb, or any release from it, or type the event's number. The app checks that it's the right party and year.
 
 ## Where things are kept
 
@@ -87,6 +92,12 @@ You can move it all to another folder in **Settings → Your disks**. The only t
 VICE gets a copy of each disk. If a game saves to it, the disk goes into `Saves` and you'll get that one the next time you play. If Assembly64 brings a newer version of the disk, your old one is kept beside it with the date in its name.
 
 The app only reads Assembly64's folders and never writes to them. If a collection's folder goes missing (I've had downloads fail) you'll see its name at the top of the window.
+
+## Support Assembly64
+
+None of this would work without Assembly64. Scooby and friends give it away for free and keep the servers going, so if you enjoy it, buy them a coffee on [Ko-fi](https://ko-fi.com/assembly64) or donate with [PayPal](https://www.paypal.com/donate/?hosted_button_id=8D6YK9LXULYPE). The links are in Settings too.
+
+This app is my own project, so please report problems with it here and not to them.
 
 ## Licence
 

@@ -1,0 +1,113 @@
+//! CSDb's numbers for releases, from Assembly64's own server.
+use crate::{csdb::{contact, now, Fetch, Kept, Manners, MONTH}, index::plain, model::{Kind, Release}, party::holds_parties, store::Store};
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use std::{collections::{HashMap, HashSet}, fs::{self, File}, path::PathBuf, sync::Arc, time::Duration};
+
+const SEARCH: &str = "https://hackerswithstyle.se/leet/search/aql/0/";
+/// The most answers to ask for at once. If all are used, there may be more.
+const MOST: usize = 50;
+/// Where the numbers are kept. A release's own key never changes because of one.
+const NUMBERS: &str = "number";
+
+/// Something the server has. If several groups made it, it only says which was first.
+struct Item { id: u32, name: String, group: String, year: i32, kind: Kind }
+
+fn read(reply: &[u8]) -> Result<Answer> {
+    #[derive(Deserialize)]
+    struct Raw { id: String, name: Option<String>, group: Option<String>, year: Option<i32>, category: u32 }
+    let all = serde_json::from_slice::<Vec<Raw>>(reply)?;
+    let whole = all.len() < MOST;
+    let items = all.into_iter().filter_map(|r| {
+        // Only these are from CSDb, where the number is CSDb's own.
+        let kind = match r.category { 0 | 10 => Kind::Game, 1 => Kind::Demo, 3 => Kind::Graphics, 4 => Kind::Music, 5 => Kind::Discmag, 8 => Kind::Tool, 2 | 6 | 7 | 9 => Kind::Other, _ => return None };
+        Some(Item { id: r.id.parse().ok()?, name: plain(&r.name?), group: plain(&r.group.unwrap_or_default()), year: r.year.unwrap_or(0), kind })
+    }).collect();
+    Ok(Answer { items, whole })
+}
+
+/// The longest part of a name made of plain letters, digits and a few signs. Nothing else may be sent, as
+/// the server can't search for it. It looks for names that contain this, and the whole name is compared here.
+fn sendable(name: &str) -> &str {
+    name.split(|c: char| !(c.is_ascii_alphanumeric() || " +.#".contains(c))).map(str::trim).max_by_key(|p| p.len()).unwrap_or("")
+}
+
+struct Answer { items: Vec<Item>, whole: bool }
+
+pub struct Assembly {
+    manners: Manners,
+    /// What was asked lately, as a page of versions all have the same name.
+    lately: HashMap<String, Arc<Answer>>,
+    /// Only the copy of the app that holds this file asks anything.
+    pub lock: Option<PathBuf>,
+    held: Option<File>,
+}
+impl Assembly {
+    /// Its author has been promised one request at a time, with a pause after each.
+    pub fn new(gap: Duration) -> Assembly { Assembly { manners: Manners::new("assembly", gap, Some(3)), lately: HashMap::new(), lock: None, held: None } }
+
+    /// CSDb's number for a release, if exactly one there can be it.
+    pub fn number(&mut self, store: &Store, fetch: &impl Fetch, r: &Release) -> Option<u32> {
+        if let Some(k) = store.get::<Kept<Option<u32>>>(NUMBERS, &r.key) {
+            if k.value.is_some() || now().saturating_sub(k.asked) < MONTH { return k.value }
+        }
+        // Without an address, CSDb can't be asked for the picture either.
+        contact(store)?;
+        let entry = r.entries.last()?;
+        let untitled = holds_parties(&entry.collection) && plain(&r.name) == plain(&r.group);
+        if untitled || r.kind == Kind::Intro || !r.entries.iter().any(|e| e.collection.starts_with("CSDB")) { return None }
+        // Trouble says nothing about the release, so it isn't kept.
+        let value = self.find(store, fetch, r).ok()?;
+        let _ = store.put(NUMBERS, &r.key, &Kept { asked: now(), value });
+        value
+    }
+
+    fn find(&mut self, store: &Store, fetch: &impl Fetch, r: &Release) -> Result<Option<u32>> {
+        let (name, group) = (sendable(&r.name), sendable(&r.group));
+        if name.len() < 2 { return Ok(None) }
+        let (called, by) = (plain(&r.name), plain(&r.group));
+        let year = |i: &&Item| r.year == 0 || i.year == 0 || i.year == r.year;
+        let all = self.ask(store, fetch, &format!("repo:csdb name:\"{name}\""))?;
+        let alike = |a: &Answer| -> HashSet<u32> { a.items.iter().filter(|i| i.name == called && i.kind == r.kind).filter(year).map(|i| i.id).collect() };
+        let only = |ids: HashSet<u32>| if ids.len() == 1 { ids.into_iter().next() } else { None };
+        if by.is_empty() { return Ok(if all.whole { only(alike(&all)) } else { None }) }
+        let theirs: HashSet<u32> = all.items.iter().filter(|i| i.name == called && i.kind == r.kind && i.group == by).filter(year).map(|i| i.id).collect();
+        if all.whole && !theirs.is_empty() && theirs == alike(&all) { return Ok(only(theirs)) }
+        // Another group's may be theirs too, as only the first is given.
+        if group.len() < 3 { return Ok(None) }
+        let theirs = self.ask(store, fetch, &format!("repo:csdb name:\"{name}\" group:\"{group}\""))?;
+        Ok(if theirs.whole { only(alike(&theirs)) } else { None })
+    }
+
+    fn ask(&mut self, store: &Store, fetch: &impl Fetch, query: &str) -> Result<Arc<Answer>> {
+        if let Some(a) = self.lately.get(query) { return Ok(a.clone()) }
+        if !self.ours() { anyhow::bail!("another copy of the app is asking") }
+        let safe: String = query.bytes().map(|b| if b.is_ascii_alphanumeric() || b":.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        let mut answer = None;
+        self.manners.ask(store, || {
+            let reply = fetch.assembly(&format!("{SEARCH}{MOST}?query={safe}"))?;
+            // A page saying that it is busy is trouble too.
+            answer = Some(read(&reply)?);
+            Ok(reply)
+        })?;
+        if self.lately.len() >= 200 { self.lately.clear() }
+        let a = Arc::new(answer.context("no answer")?);
+        self.lately.insert(query.into(), a.clone());
+        Ok(a)
+    }
+
+    fn ours(&mut self) -> bool {
+        let Some(file) = &self.lock else { return true };
+        if self.held.is_none() {
+            if let Some(d) = file.parent() { let _ = fs::create_dir_all(d); }
+            self.held = File::options().create(true).append(true).open(file).ok().filter(|f| f.try_lock().is_ok());
+        }
+        self.held.is_some()
+    }
+    #[cfg(test)]
+    pub fn rested(&mut self) { self.manners.rested() }
+}
+
+/// Every number found so far.
+pub fn numbers(store: &Store) -> HashMap<String, u32> { store.all::<Kept<Option<u32>>>(NUMBERS).into_iter().filter_map(|(key, k)| Some((key, k.value?))).collect() }
+pub fn known_number(store: &Store, key: &str) -> Option<u32> { store.get::<Kept<Option<u32>>>(NUMBERS, key)?.value }

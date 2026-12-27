@@ -8,10 +8,10 @@ export struct Tile {
 }
 export struct Row { header: string, tiles: [Tile] }
 // One line of a list: a heading, a competition, a way to see more, a group or a release.
-export struct Line { header: string, party: string, title: string, more: string, group: string, count: string, liked: bool, kind: string, tile: Tile }
+export struct Line { header: string, party: string, fresh: bool, title: string, more: string, group: string, count: string, liked: bool, kind: string, tile: Tile }
 export struct Disk { id: string, title: string, subtitle: string, look: int }
 // One that opens has a page instead of disks: 1 for competitions, 2 for old disks, 3 for the intro show.
-export struct DiskBox { name: string, opens: int, disks: [Disk] }
+export struct DiskBox { name: string, date: string, opens: int, disks: [Disk] }
 export struct YearLink { text: string, name: string, id: string }
 
 export global C {
@@ -84,6 +84,19 @@ export component Mark inherits Rectangle {
             HorizontalLayout { padding: 8px; padding-top: 5px; padding-bottom: 5px; Text { text: root.tip; color: white; font-size: 13px; } }
         }
     }
+}
+
+// The name of a group. A click lists everything it made.
+export component GroupName inherits Rectangle {
+    in property <string> name;
+    in property <length> size: 13px;
+    in property <int> weight: 400;
+    in property <color> ink: C.quiet;
+    min-width: 0px; preferred-width: t.preferred-width; max-width: t.preferred-width; preferred-height: t.preferred-height; vertical-stretch: 0;
+    accessible-role: button; accessible-label: "Everything by " + name; accessible-action-default => { Do.open-group(name); }
+    t := Text { x: 0; width: 100%; text: root.name; font-size: size; font-weight: weight; color: a.has-hover ? C.blue : ink; overflow: elide; }
+    if a.has-hover: Rectangle { x: 0; y: t.y + t.height - 1px; width: min(parent.width, t.preferred-width); height: 1px; background: C.blue; }
+    a := TouchArea { mouse-cursor: pointer; clicked => { Do.open-group(root.name); } }
 }
 
 // Opens a CSDb page in the browser.
@@ -177,7 +190,7 @@ export component TileView inherits Rectangle {
     if tile.on-csdb: Mark { x: 143px; y: 139px; shape: "↗"; unlit: C.blue; label: "Open " + tile.name + " on CSDb"; tip: "Open on CSDb"; clicked => { Do.visit(tile.key); } }
     // The group is shortened before the date is.
     when := Text { x: who.x + who.width + (who.width > 0 ? 8px : 0px); y: 161px; text: tile.date; font-size: 13px; color: C.quiet; }
-    who := Text { x: 0; y: 161px; width: min(self.preferred-width, 156px - when.preferred-width); text: tile.group; font-size: 13px; color: C.quiet; overflow: elide; }
+    who := GroupName { x: 0; y: 161px; width: min(self.preferred-width, 156px - when.preferred-width); height: self.preferred-height; name: tile.group; }
     if tile.group != "" && tile.versions <= 1: Mark { x: 168px; y: 160px; shape: "♥"; on: tile.liked; lit: #b3364a; label: "Like " + tile.group; tip: tile.liked ? "Stop picking more from " + tile.group : "Pick more from " + tile.group; clicked => { Do.like(tile.group); } }
 }
 
@@ -209,6 +222,7 @@ export component PartyLine inherits Rectangle {
     HorizontalLayout {
         padding-left: 12px; padding-right: 12px; spacing: 14px;
         Text { text: line.title; color: C.ink; font-size: 15px; font-weight: 700; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        if line.fresh: VerticalLayout { alignment: center; Tag { text: "New"; } }
         Text { width: 84px; text: line.count; color: C.ink; font-size: 13px; vertical-alignment: center; horizontal-alignment: right; }
         Text { width: 170px; text: line.kind; color: C.quiet; font-size: 13px; vertical-alignment: center; overflow: elide; }
         VerticalLayout { alignment: center; Mark { shape: "★"; on: line.liked; lit: #c08a00; label: "Favourite " + line.title; tip: line.liked ? "Remove from favourites" : "Add to favourites"; clicked => { Do.star-party(line.party); } } }
@@ -230,7 +244,12 @@ export component ItemLine inherits Rectangle {
         VerticalLayout {
             alignment: center; horizontal-stretch: 1; min-width: 60px;
             Text { text: tile.name; color: C.ink; font-size: 14px; font-weight: 700; overflow: elide; }
-            HorizontalLayout { alignment: start; Text { text: line.kind + (tile.group != "" ? ", " + tile.group : "") + (tile.date != "" ? ", " + tile.date : ""); color: C.quiet; font-size: 13px; overflow: elide; } }
+            HorizontalLayout {
+                alignment: start;
+                Text { text: line.kind + (tile.group != "" ? ", " : ""); color: C.quiet; font-size: 13px; }
+                if tile.group != "": GroupName { name: tile.group; }
+                if tile.date != "": Text { text: ", " + tile.date; color: C.quiet; font-size: 13px; }
+            }
         }
         if tile.has-image: VerticalLayout { alignment: center; Rectangle { width: 58px; height: 41px; border-radius: 2px; clip: true; background: #000; Image { width: 100%; height: 100%; source: tile.image; image-fit: contain; image-rendering: pixelated; } } }
         if tile.ai: VerticalLayout { alignment: center; Tag { text: "AI"; paper: #d8d4e6; } }
@@ -263,7 +282,8 @@ export component Pick inherits VerticalLayout {
     }
     HorizontalLayout {
         height: 22px; alignment: start;
-        Text { text: tile.group + (tile.group != "" && tile.date != "" ? ", " : "") + tile.date; color: C.quiet; font-size: 13px; vertical-alignment: center; max-width: shot-width - 100px; overflow: elide; }
+        if tile.group != "": VerticalLayout { alignment: center; max-width: shot-width - 100px - when.preferred-width; GroupName { name: tile.group; } }
+        when := Text { text: (tile.group != "" && tile.date != "" ? ", " : "") + tile.date; color: C.quiet; font-size: 13px; vertical-alignment: center; }
         if tile.group != "": VerticalLayout { alignment: center; Mark { shape: "♥"; on: tile.liked; lit: #b3364a; label: "Like " + tile.group; tip: tile.liked ? "Stop picking more from " + tile.group : "Pick more from " + tile.group; clicked => { Do.like(tile.group); } } }
         if tile.on-csdb: Link { label: "Open " + tile.name + " on CSDb"; clicked => { Do.visit(tile.key); } }
     }
@@ -289,7 +309,9 @@ export component Floppy inherits Rectangle {
         x: 10px; y: 7px; width: 126px; height: 48px; background: label; border-radius: 1px;
         VerticalLayout {
             padding-left: 7px; padding-right: 5px; padding-top: 5px; spacing: 1px; alignment: start;
-            Text { text: disk.title; color: C.ink; font-size: disk.look == 1 ? 13px : 14px; font-weight: 700; wrap: disk.look == 1 ? word-wrap : no-wrap; overflow: elide; max-height: 34px; }
+            // Two lines at most, so a long name ends in dots.
+            if disk.look == 1: Text { height: 34px; text: disk.title; color: C.ink; font-size: 13px; font-weight: 700; wrap: word-wrap; overflow: elide; }
+            if disk.look != 1: Text { text: disk.title; color: C.ink; font-size: 14px; font-weight: 700; overflow: elide; }
             if disk.look != 1: Text { text: disk.subtitle; color: C.ink; font-size: 12px; overflow: elide; }
         }
     }
@@ -311,7 +333,7 @@ export component BoxView inherits VerticalLayout {
             x: 12px; y: 4px; width: 190px; height: 38px; border-radius: 5px;
             background: open ? #6b6252 : h.has-hover ? #7d7360 : #756b59;
             Rectangle { x: 0; y: 0; width: 100%; height: 5px; border-radius: 3px; background: #ffffff30; }
-            Text { x: 12px; width: parent.width - 40px; text: box.name; color: white; font-size: 14px; font-weight: 600; overflow: elide; }
+            Text { x: 12px; width: parent.width - 40px; text: box.date != "" ? box.name + " · " + box.date : box.name; color: white; font-size: 14px; font-weight: 600; overflow: elide; }
             Text { x: parent.width - 24px; text: box.opens > 0 ? "›" : open ? "▾" : "▸"; color: #ffffffb0; font-size: 14px; }
             h := TouchArea { mouse-cursor: pointer; clicked => { root.toggle(); } }
         }

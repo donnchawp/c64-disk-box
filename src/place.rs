@@ -24,6 +24,9 @@ fn usual(home: &Path) -> Place {
 /// Says where the folder is, if it isn't the usual one. It can't be inside the folder it points to.
 fn pointer(home: &Path) -> PathBuf { home.join(".config/c64-disk-box/location") }
 
+/// Held by the one copy of the app that may ask Assembly64's server for things.
+pub fn asking(home: &Path) -> PathBuf { pointer(home).with_file_name("asking.lock") }
+
 pub fn find(home: &Path) -> Result<Place> {
     let file = pointer(home);
     if !file.exists() { return Ok(usual(home)) }

@@ -1,5 +1,5 @@
 import { Palette, ScrollView, ListView, LineEdit, ComboBox } from "std-widgets.slint";
-import { Tile, Row, Line, GroupLine, ItemLine, PartyLine, MoreLine, YearLink, Disk, DiskBox, C, Do, Btn, Mark, Pick, TileView, BoxView, BarMenu, Link } from "parts.slint";
+import { Tile, Row, Line, GroupLine, ItemLine, PartyLine, MoreLine, YearLink, Disk, DiskBox, C, Do, Btn, Mark, Pick, TileView, BoxView, BarMenu, Link, GroupName } from "parts.slint";
 export { Do }
 export struct SetupRow { name: string, about: string, fixed: bool }
 export struct KindRow { kind: string, setup: string }
@@ -185,6 +185,7 @@ export component App inherits Window {
     callback toggle-disk(int);
     callback save-disks(bool);
     callback open-settings();
+    callback open-web(string);
     callback save-email(string);
     callback choose-library();
     callback choose-vice();
@@ -355,7 +356,7 @@ export component App inherits Window {
                         padding: 32px; padding-bottom: 10px; spacing: 12px; vertical-stretch: 0;
                         HorizontalLayout {
                             spacing: 8px;
-                            Heading { text: "All competitions"; horizontal-stretch: 1; }
+                            Heading { text: "Competitions"; horizontal-stretch: 1; }
                             if older > 0: Btn { strong: false; text: "‹ " + older; clicked => { root.set-year(older); } }
                             ComboBox { width: 96px; model: years; current-value <=> root.year-text; selected(y) => { root.set-year(y.to-float()); } }
                             if newer > 0: Btn { strong: false; text: newer + " ›"; clicked => { root.set-year(newer); } }
@@ -368,7 +369,7 @@ export component App inherits Window {
                     visible: page == Page.old; width: 100%; height: 100%;
                     VerticalLayout {
                         padding: 32px; padding-bottom: 10px; spacing: 12px; vertical-stretch: 0;
-                        Heading { text: "Old disks"; }
+                        Heading { text: "Disks"; }
                         Plain { text: "Three demos and three games from any year in your library. Every disk is different."; }
                         HorizontalLayout {
                             spacing: 8px; alignment: start;
@@ -397,7 +398,8 @@ export component App inherits Window {
                         }
                         if showing: HorizontalLayout {
                             spacing: 8px; alignment: start; height: 34px;
-                            Text { text: show-now.group != "" ? show-now.group : show-now.name; color: C.ink; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+                            if show-now.group == "": Text { text: show-now.name; color: C.ink; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+                            if show-now.group != "": VerticalLayout { alignment: center; GroupName { name: show-now.group; size: 20px; weight: 700; ink: C.ink; } }
                             if show-now.key != "": VerticalLayout { alignment: center; Mark { shape: "★"; on: show-now.starred; label: "Star this intro"; tip: show-now.starred ? "Remove from Favourites" : "Keep in Favourites"; lit: #d9a400; clicked => { Do.star(show-now.key); } } }
                             if show-now.group != "": VerticalLayout { alignment: center; Mark { shape: "♥"; on: show-now.liked; label: "Like this group"; tip: show-now.liked ? "Stop following this group" : "Follow this group"; lit: #c0392b; clicked => { Do.like(show-now.group); } } }
                             if show-now.group != "": Text { text: show-now.name; color: C.quiet; font-size: 14px; vertical-alignment: center; }
@@ -433,6 +435,7 @@ export component App inherits Window {
                         HorizontalLayout { spacing: 12px; Btn { strong: false; text: "Back"; clicked => { root.back(); } } Heading { text: "Settings"; horizontal-stretch: 1; } }
                         Head2 { text: "CSDb"; }
                         Plain { text: "CSDb asks every program for an address where they can reach you. Use the one you registered with. It is sent only to csdb.dk. Without it, there are no screenshots, ratings or exact dates."; }
+                        Plain { text: "CSDb knows releases by number. If your library doesn't say what it is, the name and group are sent to Assembly64's server to find it. Nothing about you is sent."; }
                         HorizontalLayout { spacing: 8px; alignment: start; address := LineEdit { width: 300px; text: root.email; placeholder-text: "Your e-mail address"; accepted(t) => { root.save-email(t); } } Btn { text: "Save"; clicked => { root.save-email(address.text); } } Plain { text: email-message; vertical-alignment: center; } }
                         Rectangle { height: 6px; }
                         Head2 { text: "Which setup runs what"; }
@@ -466,6 +469,17 @@ export component App inherits Window {
                         HorizontalLayout { spacing: 12px; Text { width: 100px; text: "VICE"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: vice-place; horizontal-stretch: 1; vertical-alignment: center; } Btn { strong: false; text: "Change…"; clicked => { root.choose-vice(); } } }
                         HorizontalLayout { spacing: 12px; Text { width: 100px; text: "Your disks"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: our-place; horizontal-stretch: 1; vertical-alignment: center; } Btn { strong: false; text: "Change…"; clicked => { root.choose-place(); } } }
                         Plain { text: "Everything this app keeps is in that folder: your boxes and stars, screenshots, and disks you saved to. Changing it moves them all."; }
+                        Rectangle { height: 6px; }
+                        Head2 { text: "About"; }
+                        Plain { text: "Everything in your library comes from Assembly64, which is free. If you enjoy it, please support the people who make it."; }
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            Btn { text: "Ko-fi"; clicked => { root.open-web("https://ko-fi.com/assembly64"); } }
+                            Btn { text: "PayPal"; clicked => { root.open-web("https://www.paypal.com/donate/?hosted_button_id=8D6YK9LXULYPE"); } }
+                            Btn { strong: false; text: "Assembly64's website"; clicked => { root.open-web("https://assembly64.hackerswithstyle.se/assembly/index.html"); } }
+                        }
+                        Plain { text: "C64 Disk Box is a separate, free program. Its code is on GitHub, and that's the place to report a problem with it."; }
+                        HorizontalLayout { alignment: start; Btn { strong: false; text: "C64 Disk Box on GitHub"; clicked => { root.open-web("https://github.com/donnchawp/c64-disk-box"); } } }
                     }
                 }
             }

@@ -16,10 +16,16 @@ fn look(s: &Store, search: &str) -> Vec<(String, Vec<String>)> { boxes(s, search
 fn row(name: &str, disks: &[&str]) -> (String, Vec<String>) { (name.into(), disks.iter().map(|d| d.to_string()).collect()) }
 
 #[test]
-fn discs_are_sorted_into_boxes_newest_first() {
+fn whats_new_holds_only_what_the_latest_update_brought() {
     let (_d, s) = store();
-    assert_eq!(look(&s, ""), [row("Mixed disks 2026", &["26 Dec 2026", "4 Dec 2026"]), row("Competitions 2026", &["Transmission64 2026"]), row("Mixed disks 2025", &["2 Nov 2025"])]);
-    assert_eq!(look(&s, "transm"), [row("Competitions 2026", &["Transmission64 2026"])]);
+    s.put("competitions", "5.1.1", &[(2026, "Arok 2026")]).unwrap();
+    assert_eq!(look(&s, ""), [row("What's new", &["Mixed disk", "Transmission64 2026"])]);
+    assert_eq!(look(&s, "transm"), [row("What's new", &["Transmission64 2026"])]);
+    // The next one takes its place once its disk is ready, with or without competitions.
+    s.add(&Captured { version: "5.1.10".into(), collection: "CSDB-games".into(), seen: "2027-01-03".into(), entries: vec![] }).unwrap();
+    assert_eq!(boxes(&s, "")[0].disks[0].what, What::Mixed("5.1.2".into()));
+    s.put("disc", "5.1.10", &mixed(&["3"])).unwrap();
+    assert_eq!(boxes(&s, "")[0].disks.iter().map(|d| d.what.clone()).collect::<Vec<_>>(), [What::Mixed("5.1.10".into())]);
 }
 
 #[test]
@@ -74,7 +80,7 @@ fn competition_stars_from_older_versions_are_kept() {
     bring_up_to_date(&s).unwrap();
     for (year, name) in [(2021, "Transmission64"), (2024, "Zoo 2024")] { assert!(starred(&s, &What::Party { year, name: name.into(), version: None }), "{name}") }
     assert_eq!(look(&s, "")[0], row("Favourites", &["Transmission64", "Zoo 2024"]));
-    assert!(look(&s, "").iter().any(|b| b.0 == "Competitions 2026" && b.1.contains(&"Arok 2026".to_string())), "{:?}", look(&s, ""));
+    assert_eq!(s.get::<Vec<(i32, String)>>("competitions", "5.1.1").unwrap(), [(2026, "Arok 2026".to_string())]);
 }
 
 /// Saves a disk of one demo from 1988.
