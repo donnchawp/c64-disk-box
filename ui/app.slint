@@ -340,7 +340,7 @@ export component App inherits Window {
                             Text { width: 100px; text: k.kind; color: C.ink; font-size: 14px; vertical-alignment: center; }
                             ComboBox { width: 260px; model: Do.setups; current-value: k.setup; selected(v) => { root.kind-setup(k.kind, v); } }
                         }
-                        Plain { text: "Tunes play in VICE's own SID player."; }
+                        Plain { text: "Tapes are .t64 and .tap files, in any kind of release. Some fast disk ROMs can't load them. Tunes play in VICE's own SID player."; }
                         Rectangle { height: 6px; }
                         Head2 { text: "VICE setups"; }
                         for s in setup-rows: HorizontalLayout {

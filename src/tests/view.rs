@@ -697,3 +697,21 @@ fn the_first_disk_arriving_does_not_take_anyone_off_the_competitions_page() {
         assert_eq!(v.window.get_page(), Page::Competitions);
     })
 }
+
+#[test]
+fn the_setup_chosen_for_tapes_in_settings_runs_them() {
+    on_stage(|s| {
+        let w = with_competitions();
+        let d = w.at("lib/Party/2026/Zoo 2026/C64 Music/01. Group1");
+        fs::remove_file(d.join("tune1.d64")).unwrap();
+        fs::write(d.join("tune1.t64"), "tape").unwrap();
+        let v = at_competitions(s, &w);
+        click(&v, "Zoo 2026");
+        s.until("its entries", || tiles(&v).len() == 6);
+        let run = || { v.window.global::<Do>().invoke_run(tile(&v, "Group1").0); v.window.get_setup().to_string() };
+        assert_eq!(run(), "Standard C64");
+        assert!(v.window.get_kind_rows().iter().any(|k| k.kind == "Tapes"));
+        v.window.invoke_kind_setup("Tapes".into(), "My VICE".into());
+        assert_eq!(run(), "My VICE");
+    })
+}

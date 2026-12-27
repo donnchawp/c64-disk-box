@@ -1,5 +1,5 @@
 //! Starts VICE with a chosen setup, and talks to it while it runs.
-use crate::{model::Kind, sides::extension, store::Store};
+use crate::{model::Kind, sides::{extension, is_tape}, store::Store};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,8 @@ pub struct Setup {
 
 const OWN: &str = "My VICE";
 const STOCK: &str = "Standard C64";
+/// Tapes have their own choice, because some disk ROMs leave out the tape loader.
+pub const TAPES: &str = "Tapes";
 
 /// The two that always exist, then the user's own.
 pub fn setups(s: &Store) -> Vec<Setup> {
@@ -32,12 +34,14 @@ pub fn add_setup(s: &Store, new: &Setup) -> Result<()> {
 }
 pub fn remove_setup(s: &Store, name: &str) -> Result<()> { s.remove("setup", name) }
 pub fn choose_for_kind(s: &Store, kind: Kind, name: &str) -> Result<()> { s.put("kind setup", kind.label(), &name) }
+pub fn choose_for_tapes(s: &Store, name: &str) -> Result<()> { s.put("kind setup", TAPES, &name) }
 pub fn choose_for_release(s: &Store, key: &str, name: &str) -> Result<()> { s.put("release setup", key, &name) }
 
-/// The release's own choice, or its kind's, or a standard C64.
-pub fn setup_for(s: &Store, key: &str, kind: Kind) -> Setup {
+/// The release's own choice, or the one for tapes or its kind, or a standard C64.
+pub fn setup_for(s: &Store, key: &str, kind: Kind, file: &Path) -> Setup {
     let all = setups(s);
-    [("release setup", key), ("kind setup", kind.label())].iter().filter_map(|(space, k)| s.get::<String>(space, k))
+    let kind = if is_tape(file) { TAPES } else { kind.label() };
+    [("release setup", key), ("kind setup", kind)].iter().filter_map(|(space, k)| s.get::<String>(space, k))
         .find_map(|n| all.iter().find(|x| x.name == n).cloned()).unwrap_or_else(|| all[0].clone())
 }
 

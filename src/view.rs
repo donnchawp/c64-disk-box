@@ -324,7 +324,7 @@ impl View {
             Err(e) => v.window.set_email_message(e.to_string().into()),
         });
         on!(on_remove_setup, |v, name| { let _ = vice::remove_setup(&v.store, &name); v.show_setups() });
-        on!(on_kind_setup, |v, kind, name| if let Some(k) = Kind::ALL.into_iter().find(|k| k.label() == kind.as_str()) { let _ = vice::choose_for_kind(&v.store, k, &name); });
+        on!(on_kind_setup, |v, kind, name| if kind == vice::TAPES { let _ = vice::choose_for_tapes(&v.store, &name); } else if let Some(k) = Kind::ALL.into_iter().find(|k| k.label() == kind.as_str()) { let _ = vice::choose_for_kind(&v.store, k, &name); });
         let me = self.me.clone();
         w.on_add_setup(move |name| me.upgrade().is_some_and(|v| v.add_setup(&name)));
         on!(on_choose_library, |v| v.choose(true, |v, p| {
@@ -1057,7 +1057,7 @@ impl View {
         let named = |p: &Path| p.file_name().map(|n| n.to_ascii_lowercase());
         let index = file.and_then(|f| files.iter().position(|x| *x == f).or_else(|| files.iter().position(|x| named(x) == named(&f)))).unwrap_or(0);
         let Some(first) = files.get(index).cloned() else { return self.say(&format!("Assembly64 has no files for {}.", r.name)) };
-        let setup = vice::setup_for(&self.store, &r.key, r.kind);
+        let setup = vice::setup_for(&self.store, &r.key, r.kind, &first);
         let dir = self.library.borrow().as_ref().and_then(|l| l.find(&r)).unwrap_or_default();
         // Every side, so any can be swapped in. A file that isn't a side runs alone.
         let mut wanted = disks.clone();
@@ -1156,7 +1156,10 @@ impl View {
             let about = match i { 0 => "A plain C64 with stock settings".into(), 1 => "VICE exactly as you have saved it".into(), _ if files.is_empty() => "A plain C64".into(), _ => files.join(" and ") };
             SetupRow { name: s.name.as_str().into(), about: about.into(), fixed: i < 2 }
         }).collect()));
-        w.set_kind_rows(list(Kind::ALL.iter().filter(|k| **k != Kind::Music).map(|k| KindRow { kind: k.label().into(), setup: vice::setup_for(&self.store, "", *k).name.into() }).collect()));
+        let row = |kind: &str, setup: Setup| KindRow { kind: kind.into(), setup: setup.name.into() };
+        let mut kinds: Vec<KindRow> = Kind::ALL.iter().filter(|k| **k != Kind::Music).map(|k| row(k.label(), vice::setup_for(&self.store, "", *k, Path::new("")))).collect();
+        kinds.push(row(vice::TAPES, vice::setup_for(&self.store, "", Kind::Other, Path::new("a.tap"))));
+        w.set_kind_rows(list(kinds));
         let shown = |p: Option<&Path>| p.map(|p| p.display().to_string()).unwrap_or("Not found".into()).into();
         w.set_library_place(shown(self.library.borrow().as_ref().map(|l| l.root.as_path())));
         w.set_our_place(shown(Some(&self.place.borrow().0)));

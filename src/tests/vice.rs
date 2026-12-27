@@ -109,13 +109,13 @@ fn a_releases_own_setup_beats_the_one_for_its_kind() {
     use crate::{model::Kind, store::Store};
     let d = tempfile::tempdir().unwrap();
     let s = Store::open(&d.path().join("t.db")).unwrap();
-    let name = |kind| setup_for(&s, "42", kind).name;
+    let name = |kind| setup_for(&s, "42", kind, Path::new("a.d64")).name;
     assert_eq!(name(Kind::Demo), "Standard C64");
     add_setup(&s, &Setup { name: "Action Replay".into(), cartridge: Some("/ar.crt".into()), ..Default::default() }).unwrap();
     choose_for_kind(&s, Kind::Demo, "My VICE").unwrap();
     assert_eq!((name(Kind::Demo), name(Kind::Game)), ("My VICE".into(), "Standard C64".into()));
     choose_for_release(&s, "42", "Action Replay").unwrap();
-    assert_eq!(setup_for(&s, "42", Kind::Demo).cartridge, Some("/ar.crt".into()));
+    assert_eq!(setup_for(&s, "42", Kind::Demo, Path::new("a.d64")).cartridge, Some("/ar.crt".into()));
     // A setup that has been removed falls back instead of failing.
     remove_setup(&s, "Action Replay").unwrap();
     assert_eq!(name(Kind::Demo), "My VICE");
@@ -197,4 +197,20 @@ fn the_disk_is_ejected_before_vice_is_stopped() {
     v.port = m.0;
     drop(v);
     assert_eq!(h.join().unwrap(), "detach 8\nx\n");
+}
+
+#[test]
+fn a_tape_has_its_own_setup_whatever_kind_of_release_it_is_in() {
+    use crate::{model::Kind, store::Store};
+    let d = tempfile::tempdir().unwrap();
+    let s = Store::open(&d.path().join("t.db")).unwrap();
+    let name = |file: &str| setup_for(&s, "42", Kind::Game, Path::new(file)).name;
+    // Someone's own VICE may have a fast disk ROM, which can't load tapes.
+    choose_for_kind(&s, Kind::Game, "My VICE").unwrap();
+    assert_eq!([name("a.T64"), name("a.tap"), name("a.d64")], ["Standard C64", "Standard C64", "My VICE"]);
+    add_setup(&s, &Setup { name: "Datasette".into(), ..Default::default() }).unwrap();
+    choose_for_tapes(&s, "Datasette").unwrap();
+    assert_eq!([name("a.t64"), name("a.d64")], ["Datasette", "My VICE"]);
+    choose_for_release(&s, "42", "My VICE").unwrap();
+    assert_eq!(name("a.t64"), "My VICE");
 }

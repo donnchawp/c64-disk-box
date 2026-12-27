@@ -17,7 +17,7 @@ You need [Rust](https://rustup.rs). `make help` lists the other commands.
 - **Run** starts VICE. The arrow beside it picks another setup, and that release remembers it.
 - **Disk 1, Disk 2…** along the bottom swap disks while a demo runs. If they are in the wrong order, use **Fix disks**.
 - **↗** opens a release or competition on CSDb in your browser.
-- **Settings** has your VICE setups. Add one with your own config file, a cartridge, or both. Your saved VICE settings are never changed.
+- **Settings** has your VICE setups, and which one runs what. Tapes have their own choice, because some fast disk ROMs can't load them. You can add a setup with your own config file, a cartridge, or both. Your saved VICE settings are never changed.
 
 Open the app after Assembly64 updates and before you next restart it, because Assembly64 clears its update lists. If you miss some, the app works out what it can from the library.
 
