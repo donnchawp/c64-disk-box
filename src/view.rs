@@ -1260,13 +1260,16 @@ impl View {
         if let Err(e) = saves::settle(&self.store, &self.place.borrow()) { self.say(&e.to_string()) }
     }
     fn notice_quit(&self) {
-        let early = {
+        let (early, taken) = {
             let mut running = self.running.borrow_mut();
             let Some(r) = running.as_mut() else { return };
-            if !r.vice.as_mut().is_some_and(|v| v.has_quit()) { return }
-            r.started.elapsed() < Duration::from_secs(3)
+            let Some(v) = r.vice.as_mut() else { return };
+            let taken = v.monitor.taken();
+            if !taken && !v.has_quit() { return }
+            (r.started.elapsed() < Duration::from_secs(3), taken)
         };
         self.stop();
+        if taken { return self.say("Another program was talking to VICE, so it was closed. Try again.") }
         if early { self.say("VICE closed as soon as it started. Try another setup.") }
     }
 
@@ -1326,29 +1329,30 @@ impl View {
         w.set_memory_name(image.as_deref().map(file_name).unwrap_or_default().into());
         w.set_setup(if tune { "" } else { setup.name.as_str() }.into());
         w.set_playing(true);
-        if !tune && crate::sides::extension(&first) != "crt" && vice::has_cartridge(&setup) && image.is_none() { self.type_run_when_loaded(vice.port) }
+        if !tune && crate::sides::extension(&first) != "crt" && vice::has_cartridge(&setup) && image.is_none() { self.type_run_when_loaded(vice.port, vice.monitor.clone()) }
         *self.running.borrow_mut() = Some(Running { release: r, vice: Some(vice), files, disks, index, memory, started: Instant::now() });
     }
 
     /// With a cartridge in, VICE loads the program but doesn't start it.
-    fn type_run_when_loaded(&self, port: u16) {
+    fn type_run_when_loaded(&self, port: u16, monitor: Monitor) {
         let (now, asker) = (self.port.clone(), self.number_opened);
         std::thread::spawn(move || {
             let started = Instant::now();
             while started.elapsed() < Duration::from_secs(60) {
                 std::thread::sleep(Duration::from_secs(1));
                 if now.load(Ordering::SeqCst) != port { return }
-                if Monitor(port).loaded().unwrap_or(false) && Monitor(port).type_run().is_ok() { return }
+                if monitor.loaded().unwrap_or(false) && monitor.type_run().is_ok() { return }
             }
             tell(asker, move |v| if v.port.load(Ordering::SeqCst) == port { v.window.set_can_type_run(true) })
         });
     }
 
+    fn vice_monitor(&self) -> Option<Monitor> { self.running.borrow().as_ref()?.vice.as_ref().map(|v| v.monitor.clone()) }
     /// Talks to VICE without holding up the window.
     fn monitor(&self, job: impl FnOnce(Monitor) -> Result<()> + Send + 'static) {
         let (port, asker) = (self.port.load(Ordering::SeqCst), self.number_opened);
-        if port == 0 { return }
-        std::thread::spawn(move || if let Err(e) = job(Monitor(port)) {
+        let Some(monitor) = self.vice_monitor() else { return };
+        std::thread::spawn(move || if let Err(e) = job(monitor) {
             tell(asker, move |v| if v.port.load(Ordering::SeqCst) == port { v.window.set_status(e.to_string().into()) })
         });
     }

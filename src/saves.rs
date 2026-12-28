@@ -2,10 +2,10 @@
 use crate::{model::Release, place::Place, sides::extension, store::Store};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::{Path, PathBuf}, time::SystemTime};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, time::SystemTime};
 
 /// What VICE can write to.
-const WRITABLE: [&str; 6] = ["d64", "d71", "d81", "g64", "tap", "t64"];
+const WRITABLE: [&str; 7] = ["d64", "d71", "d81", "g64", "tap", "t64", "crt"];
 /// Kept disks, by release and file.
 const KEPT: &str = "saved disk";
 /// Copies that VICE has, or had when the app last closed.
@@ -22,7 +22,7 @@ struct Kept { /** Inside the saves folder. */ file: PathBuf, /** The library dis
 #[derive(Clone, Serialize, Deserialize)]
 struct Out { key: String, place: PathBuf, from: String }
 
-/// Copies a release's disks for VICE, starting from any saves. `dir` is the release's folder.
+/// Copies a release's disks, tapes and cartridges for VICE, starting from any saves. `dir` is the release's folder.
 pub fn begin(s: &Store, p: &Place, r: &Release, dir: &Path, files: &[PathBuf]) -> Result<Ready> {
     settle(s, p)?;
     let run = p.vice().join("In use").join(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_nanos().to_string());
@@ -67,7 +67,7 @@ pub fn settle(s: &Store, p: &Place) -> Result<usize> {
     for (copy, o) in s.all::<Out>(OUT) {
         let copy = PathBuf::from(copy);
         if let (Ok(now), Ok(then)) = (fs::read(&copy), fs::read(before(&copy))) {
-            if now != then {
+            if now != then && contents(&now).is_none_or(|c| Some(c) != contents(&then)) {
                 let old = s.get::<Kept>(KEPT, &o.key).map(|k| k.file);
                 let file = old.unwrap_or_else(|| free(&p.saves().join(&o.place)));
                 let file = file.strip_prefix(p.saves()).unwrap_or(&file).to_path_buf();
@@ -81,6 +81,24 @@ pub fn settle(s: &Store, p: &Place) -> Result<usize> {
         for d in copy.ancestors().skip(1).take(3) { let _ = fs::remove_dir(d); }
     }
     Ok(count)
+}
+
+/// What is on a cartridge, by bank and address. VICE writes a whole new file whenever one comes out: other names, parts split up, empty ones left out.
+fn contents(crt: &[u8]) -> Option<BTreeMap<(u16, u16), &[u8]>> {
+    const PART: usize = 0x2000;
+    if !crt.starts_with(b"C64 CARTRIDGE") { return None }
+    let number = |at: usize, long: usize| Some(crt.get(at..at + long)?.iter().fold(0usize, |n, b| n << 8 | *b as usize));
+    let (mut at, mut all) = (number(16, 4)?, BTreeMap::new());
+    while at < crt.len() {
+        let (bank, start, size) = (number(at + 10, 2)?, number(at + 12, 2)?, number(at + 14, 2)?);
+        for (n, part) in crt.get(at + 16..at + 16 + size)?.chunks(PART).enumerate() {
+            // The same chip shows up at either address.
+            let start = match start + n * PART { 0xe000 => 0xa000, s => s };
+            if part.iter().any(|b| *b != 0xff) { all.insert((bank as u16, start as u16), part); }
+        }
+        at += number(at + 4, 4)?.max(16)
+    }
+    Some(all)
 }
 
 fn before(copy: &Path) -> PathBuf { copy.with_extension("before") }

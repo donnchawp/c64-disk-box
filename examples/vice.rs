@@ -1,9 +1,9 @@
 //! Checks the app against the real VICE and library: a disk swap, a start with a cartridge in, and My VICE.
 //! `cargo run --example vice -- DATA_FOLDER CARTRIDGE.crt` (sound is off, except with My VICE)
 use anyhow::{bail, Context, Result};
-use c64_disk_box::{csdb::Fetch, library::Library, model::{Kind, Release}, sides::{extension, sides}, store::Store, vice::{add_setup, Setup, STANDARD}, view::{self, Do}};
+use c64_disk_box::{csdb::Fetch, library::Library, model::{Kind, Release}, sides::{extension, sides}, store::Store, vice::{add_setup, monitor, Setup, STANDARD}, view::{self, Do}};
 use slint::{ComponentHandle, Model};
-use std::{fs, io::{Read, Write}, net::TcpStream, path::PathBuf, process::Command, time::Duration};
+use std::{fs, path::PathBuf, process::Command, time::Duration};
 
 struct Never;
 impl Fetch for Never { fn get(&self, _: &str, _: &str) -> Result<Vec<u8>> { bail!("this check never asks CSDb") } }
@@ -22,12 +22,9 @@ fn running() -> Vec<String> {
     all.lines().filter(|l| l.contains("ip4://127.0.0.1:") && l.contains("-remotemonitor") && !l.contains("bash")).map(String::from).collect()
 }
 fn ask(command: &str) -> String {
-    let Some(port) = running().first().and_then(|l| l.split("ip4://127.0.0.1:").nth(1)?.split(' ').next()?.parse::<u16>().ok()) else { return "VICE isn't running".into() };
-    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return "no answer".into() };
-    let _ = s.set_read_timeout(Some(Duration::from_millis(600)));
-    let (mut out, mut b) = (vec![], [0; 4096]);
-    for c in [command, "x"] { let _ = s.write_all(format!("{c}\n").as_bytes()); while let Ok(n) = s.read(&mut b) { if n == 0 { break } out.extend_from_slice(&b[..n]) } }
-    String::from_utf8_lossy(&out).lines().filter(|l| l.trim().len() > 10).take(26).collect::<Vec<_>>().join("\n")
+    let Some(m) = monitor().filter(|_| !running().is_empty()) else { return "VICE isn't running".into() };
+    let out = m.ask(&[command]).unwrap_or_else(|e| e.to_string());
+    out.lines().filter(|l| l.trim().len() > 10).take(26).collect::<Vec<_>>().join("\n")
 }
 
 fn main() -> Result<()> {
