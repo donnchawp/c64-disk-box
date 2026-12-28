@@ -3,7 +3,7 @@ use crate::{model::Kind, sides::{extension, is_tape}, store::Store};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
-use std::{ffi::OsString, fs, io::{Read, Write}, net::{TcpListener, TcpStream}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{atomic::{AtomicI32, AtomicU16, Ordering}, LazyLock}, time::{Duration, Instant}};
+use std::{collections::hash_map::RandomState, ffi::OsString, hash::{BuildHasher, Hasher}, fs, io::{Read, Write}, net::{TcpListener, TcpStream}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{atomic::{AtomicI32, Ordering}, Arc, LazyLock, Mutex, MutexGuard}, time::{Duration, Instant}};
 
 /// A way of running VICE.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -106,35 +106,130 @@ pub fn has_cartridge(s: &Setup) -> bool {
     s.cartridge.is_some() || s.config.as_ref().and_then(|c| fs::read_to_string(c).ok()).is_some_and(set)
 }
 
-/// VICE's monitor, on a port only this computer can reach.
-pub struct Monitor(pub u16);
+/// One that nothing uses. It stays below those that systems give to outgoing connections: trying one of those again and again can end up connected to itself.
+fn free_port() -> Result<u16> {
+    let any = || 20000 + (RandomState::new().build_hasher().finish() % 12000) as u16;
+    std::iter::repeat_with(any).take(100).find(|p| TcpListener::bind(("127.0.0.1", *p)).is_ok()).context("There is no free port for VICE")
+}
+
+/// Has VICE take no more connections to its monitor. The one it has stays.
+const ONLY_US: &str = "resourceset \"MonitorServer\" \"0\"";
+/// VICE has gone quiet when it says nothing for this long.
+const QUIET: Duration = Duration::from_millis(250);
+
+enum Line { /** VICE is still starting. */ Waiting, Open(TcpStream), /** It answers something else. */ Taken, Closed }
+struct Link { port: u16, cartridge: bool, patience: Duration, line: Mutex<Line> }
+
+/// The one connection to VICE's monitor, kept for as long as VICE runs.
+#[derive(Clone)]
+pub struct Monitor(Arc<Link>);
 impl Monitor {
-    /// Sends one command, then lets the C64 carry on.
-    fn ask(&self, command: &str) -> Result<String> {
-        let mut s = TcpStream::connect_timeout(&([127, 0, 0, 1], self.0).into(), Duration::from_secs(1)).context("VICE isn't answering")?;
-        s.set_read_timeout(Some(Duration::from_millis(250)))?;
-        s.write_all(format!("{command}\n").as_bytes())?;
-        let reply = prompt(&mut s);
+    /// `cartridge`: the game is on one.
+    pub fn new(port: u16, cartridge: bool) -> Monitor { Monitor(Arc::new(Link { port, cartridge, patience: Duration::from_secs(30), line: Mutex::new(Line::Waiting) })) }
+    /// How long VICE may take to answer the first time.
+    pub fn patient_for(self, patience: Duration) -> Monitor { Monitor(Arc::new(Link { patience, port: self.0.port, cartridge: self.0.cartridge, line: Mutex::new(Line::Waiting) })) }
+    fn line(&self) -> MutexGuard<'_, Line> { self.0.line.lock().unwrap_or_else(|e| e.into_inner()) }
+    /// Whether VICE answers something other than this app.
+    pub fn taken(&self) -> bool { matches!(*self.line(), Line::Taken) }
+    fn close(&self) { *self.line() = Line::Closed }
+
+    /// Waits until VICE has started, and gets to its monitor before anything else can.
+    pub fn connect(&self) {
+        let (began, mut lost) = (Instant::now(), None::<Instant>);
+        while matches!(*self.line(), Line::Waiting) {
+            let Ok(mut s) = TcpStream::connect_timeout(&([127, 0, 0, 1], self.0.port).into(), Duration::from_secs(1)) else {
+                // VICE hung up on us and shut the door, but wasn't quitting. That wasn't us.
+                if lost.is_some_and(|l| l.elapsed() > self.0.patience / 10) { return self.settle(Line::Taken) }
+                // Some never listen.
+                std::thread::sleep(Duration::from_millis(if began.elapsed() < Duration::from_secs(60) { 10 } else { 1000 }));
+                continue
+            };
+            match self.greet(&mut s) {
+                Ok(true) => {
+                    self.settle(Line::Open(s));
+                    let link = Arc::downgrade(&self.0);
+                    std::thread::spawn(move || while let Some(l) = link.upgrade() {
+                        if !Monitor(l).listen() { return }
+                        std::thread::sleep(Duration::from_millis(100))
+                    });
+                }
+                Ok(false) => self.settle(Line::Taken),
+                Err(_) => lost = lost.or(Some(Instant::now())),
+            }
+        }
+    }
+    /// Unless VICE was closed meanwhile.
+    fn settle(&self, now: Line) { let mut line = self.line(); if matches!(*line, Line::Waiting) { *line = now } }
+    /// False if there is no answer, and an error if VICE hangs up.
+    fn greet(&self, s: &mut TcpStream) -> Result<bool> {
+        s.set_read_timeout(Some(self.0.patience))?;
+        s.write_all(format!("{ONLY_US}\n").as_bytes())?;
+        if !PROMPT.is_match(prompt(s).as_bytes()) { waiting(s)?; return Ok(false) }
+        s.set_read_timeout(Some(QUIET))?;
+        s.write_all(b"x\n")?;
+        prompt(s);
+        Ok(true)
+    }
+    /// VICE asks us, not the user, when a program crashes or its own monitor is opened. It stands still until it hears to carry on. Returns whether to keep listening.
+    fn listen(&self) -> bool {
+        let mut line = self.line();
+        let Line::Open(s) = &mut *line else { return false };
+        match waiting(s) {
+            Ok(false) => true,
+            Ok(true) => { quiet(s); s.write_all(b"x\n").map(|_| quiet(s)).is_ok() }
+            Err(_) => { *line = Line::Closed; false }
+        }
+    }
+
+    /// Sends commands, then lets the C64 carry on.
+    pub fn ask(&self, commands: &[&str]) -> Result<String> {
+        let mut line = self.line();
+        let Line::Open(s) = &mut *line else { bail!("VICE isn't answering") };
+        if waiting(s)? { quiet(s); }
+        let mut reply = String::new();
+        for c in commands {
+            s.write_all(format!("{c}\n").as_bytes()).context("VICE isn't answering")?;
+            reply += &prompt(s)
+        }
         s.write_all(b"x\n")?;
         // VICE may greet with a prompt first, and then the reply comes after it.
-        Ok(reply + &prompt(&mut s))
+        Ok(reply + &quiet(s))
     }
     pub fn insert(&self, disk: &Path) -> Result<()> {
-        self.ask(&format!("attach {} 8", quoted(disk)?)).map(drop)
+        self.ask(&[&format!("attach {} 8", quoted(disk)?)]).map(drop)
     }
     /// Resets the C64 and runs another program.
     pub fn autostart(&self, program: &Path) -> Result<()> {
-        if !self.ask(&format!("autostart {}", quoted(program)?))?.contains("(C:$") { bail!("VICE isn't answering") }
+        if !self.ask(&[&format!("autostart {}", quoted(program)?)])?.contains("(C:$") { bail!("VICE isn't answering") }
         Ok(())
     }
-    /// VICE only finishes writing a save when the disk comes out.
-    pub fn eject(&self) -> Result<()> { self.ask("detach 8").map(drop) }
+    /// VICE only finishes writing a save when the disk or cartridge comes out. The cartridge port is number 32, in hexadecimal.
+    pub fn eject(&self) -> Result<()> { self.ask(if self.0.cartridge { &["detach 8", "detach 20"] } else { &["detach 8"] }).map(drop) }
     /// Whether LOAD has finished: READY appears below LOADING on the screen.
     pub fn loaded(&self) -> Result<bool> {
-        let screen = self.ask("sc")?.to_lowercase();
+        let screen = self.ask(&["sc"])?.to_lowercase();
         Ok(screen.rsplit_once("loading").is_some_and(|(_, after)| after.contains("ready.")))
     }
-    pub fn type_run(&self) -> Result<()> { self.ask("keybuf run\\x0d").map(drop) }
+    pub fn type_run(&self) -> Result<()> { self.ask(&["keybuf run\\x0d"]).map(drop) }
+}
+
+/// Whether VICE has said something that wasn't read yet.
+fn waiting(s: &TcpStream) -> std::io::Result<bool> {
+    s.set_nonblocking(true)?;
+    let n = s.peek(&mut [0]);
+    s.set_nonblocking(false)?;
+    match n {
+        Ok(0) => Err(std::io::ErrorKind::UnexpectedEof.into()),
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+/// Reads all that VICE says until it goes quiet.
+fn quiet(s: &mut TcpStream) -> String {
+    let (mut all, mut b) = (vec![], [0; 4096]);
+    while let Ok(n) = s.read(&mut b) { if n == 0 { break } all.extend_from_slice(&b[..n]) }
+    String::from_utf8_lossy(&all).into_owned()
 }
 
 fn quoted(file: &Path) -> Result<String> {
@@ -158,7 +253,9 @@ fn prompt(s: &mut TcpStream) -> String {
 
 /// The VICE now running, or 0. Quitting from the Mac's menu skips normal tidying up, so it is also closed at exit.
 static RUNNING: AtomicI32 = AtomicI32::new(0);
-static PORT: AtomicU16 = AtomicU16::new(0);
+static MONITOR: Mutex<Option<Monitor>> = Mutex::new(None);
+/// The monitor of the VICE started last.
+pub fn monitor() -> Option<Monitor> { MONITOR.lock().unwrap_or_else(|e| e.into_inner()).clone() }
 #[cfg(unix)]
 unsafe extern "C" {
     fn atexit(f: extern "C" fn()) -> i32;
@@ -167,12 +264,13 @@ unsafe extern "C" {
 #[cfg(unix)]
 extern "C" fn close_running() {
     let pid = RUNNING.swap(0, Ordering::SeqCst);
-    if pid > 1 { let _ = Monitor(PORT.load(Ordering::SeqCst)).eject(); }
-    if pid > 1 { unsafe { kill(-pid, 15) }; }
+    if pid <= 1 { return }
+    if let Some(m) = monitor() { let _ = m.eject(); }
+    unsafe { kill(-pid, 15) };
 }
 
 /// A VICE this app started.
-pub struct Vice { child: Child, pub port: u16 }
+pub struct Vice { child: Child, pub port: u16, pub monitor: Monitor }
 impl Vice {
     /// Only if a newer VICE hasn't taken its place.
     fn forget(&self) { let _ = RUNNING.compare_exchange(self.child.id() as i32, 0, Ordering::SeqCst, Ordering::SeqCst); }
@@ -188,7 +286,7 @@ impl Vice {
             if !f.is_file() { bail!("{} needs {}, which isn't there", setup.name, f.display()) }
         }
         let memory = memory.map(|m| fit_memory(m, dir)).transpose()?;
-        let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        let port = free_port()?;
         let mut c = Command::new(bin.join(program(file)));
         c.args(arguments(&Start { setup, file, port, standard: &standard, flip_list: (sides.len() > 1).then_some(&flips), memory: memory.as_ref().map(|m| (m.0.as_path(), m.1)) }));
         c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -196,14 +294,17 @@ impl Vice {
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
         let child = c.spawn().context("VICE didn't start")?;
-        PORT.store(port, Ordering::SeqCst);
+        let monitor = Monitor::new(port, extension(file) == "crt");
+        // A tune plays without one.
+        if program(file) != "vsid" { std::thread::spawn({ let m = monitor.clone(); move || m.connect() }); }
+        *MONITOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(monitor.clone());
         RUNNING.store(child.id() as i32, Ordering::SeqCst);
         #[cfg(unix)]
         {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| { unsafe { atexit(close_running) }; });
         }
-        Ok(Vice { child, port })
+        Ok(Vice { child, port, monitor })
     }
     pub fn has_quit(&mut self) -> bool {
         let quit = !matches!(self.child.try_wait(), Ok(None));
@@ -214,8 +315,8 @@ impl Vice {
 impl Drop for Vice {
     fn drop(&mut self) {
         self.forget();
-        if self.has_quit() { return }
-        let _ = Monitor(self.port).eject();
+        if self.has_quit() { return self.monitor.close() }
+        let _ = self.monitor.eject();
         #[cfg(unix)]
         {
             // The whole group: the launcher script and the VICE inside it.
@@ -224,7 +325,7 @@ impl Drop for Vice {
             let asked = Instant::now();
             while asked.elapsed() < Duration::from_secs(2) {
                 let _ = self.child.try_wait();
-                if unsafe { kill(group, 0) } != 0 { return }
+                if unsafe { kill(group, 0) } != 0 { return self.monitor.close() }
                 std::thread::sleep(Duration::from_millis(20));
             }
             unsafe { kill(group, 9) };
@@ -232,6 +333,7 @@ impl Drop for Vice {
         #[cfg(not(unix))]
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.monitor.close()
     }
 }
 

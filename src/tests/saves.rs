@@ -94,3 +94,36 @@ fn a_save_waits_when_its_folder_cannot_be_written() {
     assert_eq!(settle(&w.s, &w.p).unwrap(), 1);
     assert_eq!(read(&w.begin().disks[0]), "level 2");
 }
+
+/// Such as an EasyFlash: its parts are a bank, where it goes, and what is in it.
+fn cartridge(name: &str, parts: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let mut all = b"C64 CARTRIDGE   \0\0\0\x40\x01\0\0\x20\x01\0\0\0\0\0\0\0".to_vec();
+    all.extend(name.bytes().chain(std::iter::repeat(0)).take(32));
+    for (bank, at, data) in parts {
+        all.extend(b"CHIP");
+        all.extend((data.len() as u32 + 16).to_be_bytes());
+        for n in [2, *bank, *at, data.len() as u16] { all.extend(n.to_be_bytes()) }
+        all.extend(data)
+    }
+    all
+}
+
+/// VICE writes the whole cartridge out when it comes out, in its own way, even when the game saved nothing.
+#[test]
+fn a_cartridge_is_kept_only_if_the_game_saved_on_it() {
+    let w = Shelf::new();
+    let (lib, k) = (w.at("lib/Bomb/game.crt"), 0x2000);
+    let original = cartridge("Bomb Jack", &[(0, 0x8000, [vec![1; k], vec![2; k]].concat()), (1, 0x8000, vec![0xff; k]), (2, 0xe000, vec![3; k])]);
+    fs::write(&lib, &original).unwrap();
+    let begin = || begin(&w.s, &w.p, &w.r, &w.at("lib/Bomb"), std::slice::from_ref(&lib)).unwrap().disks.remove(0);
+    let rewritten = |save: u8| cartridge("EasyFlash", &[(0, 0x8000, vec![1; k]), (0, 0xa000, vec![2; k]), (2, 0xa000, vec![save; k])]);
+
+    fs::write(begin(), rewritten(3)).unwrap();
+    assert_eq!(settle(&w.s, &w.p).unwrap(), 0);
+    let copy = begin();
+    assert!(copy.starts_with(w.p.vice()));
+    fs::write(copy, rewritten(4)).unwrap();
+    assert_eq!(settle(&w.s, &w.p).unwrap(), 1);
+    assert_eq!(fs::read(begin()).unwrap(), rewritten(4));
+    assert_eq!(fs::read(&lib).unwrap(), original);
+}

@@ -1,5 +1,5 @@
 use crate::vice::*;
-use std::{io::{Read, Write}, net::TcpListener, path::{Path, PathBuf}, thread};
+use std::{io::{Read, Write}, net::{TcpListener, TcpStream}, path::{Path, PathBuf}, thread, time::{Duration, Instant}};
 
 fn args(setup: Setup, file: &str, flip: Option<&str>) -> Vec<String> { args_with(setup, file, flip, None) }
 fn args_with(setup: Setup, file: &str, flip: Option<&str>, memory: Option<(&Path, u32)>) -> Vec<String> {
@@ -46,26 +46,39 @@ fn every_side_is_in_the_flip_list() {
     assert!(has(&args(Setup::default(), "/x/a 1.d64", Some("/t/f.vfl")), &["-flipname", "/t/f.vfl"]));
 }
 
-/// Answers like VICE's monitor and returns everything it was sent.
-fn fake_monitor(screen: &'static str) -> (Monitor, thread::JoinHandle<String>) {
+/// Reads one command, as VICE does.
+fn line(s: &mut TcpStream) -> String {
+    let (mut got, mut b) = (vec![], [0]);
+    while !got.ends_with(b"\n") && s.read(&mut b).unwrap_or(0) > 0 { got.push(b[0]) }
+    String::from_utf8(got).unwrap()
+}
+/// A monitor that the app has just reached. The other end is VICE's, with the greeting over and the port closed as asked.
+fn reached(cartridge: bool) -> (Monitor, TcpStream) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let m = Monitor(l.local_addr().unwrap().port());
+    let m = Monitor::new(l.local_addr().unwrap().port(), cartridge);
+    let h = thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        assert_eq!(line(&mut s), "resourceset \"MonitorServer\" \"0\"\n");
+        drop(l);
+        s.write_all(b"(C:$fd75) (C:$fd75) ").unwrap();
+        assert_eq!(line(&mut s), "x\n");
+        s
+    });
+    m.connect();
+    (m, h.join().unwrap())
+}
+/// Answers like VICE's monitor until it is told to carry on, and returns everything it was sent.
+fn fake_monitor(screen: &'static str) -> (Monitor, thread::JoinHandle<String>) { fake(screen, false) }
+fn fake(screen: &'static str, cartridge: bool) -> (Monitor, thread::JoinHandle<String>) {
+    let (m, mut s) = reached(cartridge);
     (m, thread::spawn(move || {
-        l.set_nonblocking(true).unwrap();
-        let mut waits = 0..200;
-        let mut s = loop {
-            if let Ok((s, _)) = l.accept() { break s }
-            if waits.next().is_none() { return "nobody asked".into() }
-            thread::sleep(std::time::Duration::from_millis(10));
-        };
-        s.set_nonblocking(false).unwrap();
-        let (mut got, mut b) = (String::new(), [0; 1024]);
+        let mut got = String::new();
         while !got.ends_with("x\n") {
-            let n = s.read(&mut b).unwrap();
-            if n == 0 { break }
-            got.push_str(&String::from_utf8_lossy(&b[..n]));
-            if got.ends_with("sc\n") { s.write_all(screen.as_bytes()).unwrap() }
-            s.write_all(b"(C:$e5cf) ").unwrap();
+            let l = line(&mut s);
+            if l.is_empty() { break }
+            if l == "sc\n" { s.write_all(screen.as_bytes()).unwrap() }
+            if l != "x\n" { s.write_all(b"(C:$e5cf) ").unwrap() }
+            got += &l;
         }
         got
     }))
@@ -80,7 +93,7 @@ fn inserting_a_disk_tells_vice_and_carries_on() {
 
 #[test]
 fn file_name_with_a_quote_is_refused_clearly() {
-    let e = Monitor(1).insert(Path::new("/x/7\" single.d64")).unwrap_err();
+    let e = Monitor::new(1, false).insert(Path::new("/x/7\" single.d64")).unwrap_err();
     assert!(e.to_string().contains("quotation mark"), "{e}");
 }
 
@@ -102,7 +115,7 @@ fn run_is_typed_only_after_the_program_loads() {
 #[test]
 fn vice_not_answering_is_an_error() {
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    assert!(Monitor(port).loaded().is_err());
+    assert!(Monitor::new(port, false).loaded().is_err());
 }
 
 #[test]
@@ -127,10 +140,8 @@ fn a_releases_own_setup_beats_the_one_for_its_kind() {
 #[test]
 fn a_copyright_sign_on_screen_is_not_the_end_of_the_reply() {
     // VICE sends a screen in pieces, and an Action Replay's says "(c) datel".
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let m = Monitor(l.local_addr().unwrap().port());
+    let (m, mut s) = reached(false);
     let h = thread::spawn(move || {
-        let (mut s, _) = l.accept().unwrap();
         let mut b = [0; 64];
         s.read_exact(&mut b[..3]).unwrap();
         s.write_all(b"(C:$0216) Displaying 40x25\n*C:04c8  fastload v6.0  (c) ").unwrap();
@@ -144,10 +155,8 @@ fn a_copyright_sign_on_screen_is_not_the_end_of_the_reply() {
 
 #[test]
 fn a_prompt_before_the_reply_does_not_hide_it() {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let m = Monitor(l.local_addr().unwrap().port());
+    let (m, mut s) = reached(false);
     let h = thread::spawn(move || {
-        let (mut s, _) = l.accept().unwrap();
         let mut b = [0; 64];
         s.write_all(b"(C:$0216) ").unwrap();
         s.read_exact(&mut b[..3]).unwrap();
@@ -156,6 +165,7 @@ fn a_prompt_before_the_reply_does_not_hide_it() {
         while s.read(&mut b).unwrap_or(0) > 0 {}
     });
     assert!(m.loaded().unwrap());
+    drop(m);
     h.join().unwrap();
 }
 
@@ -195,9 +205,62 @@ fn the_disk_is_ejected_before_vice_is_stopped() {
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut v = Vice::start(d.path(), &Setup::default(), Path::new("/x/a.d64"), &[], None, &d.path().join("t")).unwrap();
     let (m, h) = fake_monitor("");
-    v.port = m.0;
+    v.monitor = m;
     drop(v);
     assert_eq!(h.join().unwrap(), "detach 8\nx\n");
+}
+
+/// VICE keeps what a game saved on its cartridge only once the cartridge comes out. It counts in hexadecimal, so 20 is the cartridge port.
+#[test]
+fn a_cartridge_comes_out_too_so_that_its_saves_are_kept() {
+    let (m, h) = fake("", true);
+    m.eject().unwrap();
+    assert_eq!(h.join().unwrap(), "detach 8\ndetach 20\nx\n");
+}
+
+/// Something else has VICE's monitor: we can connect, but get no answer.
+#[test]
+fn a_vice_that_answers_someone_else_is_noticed() {
+    for hangs_up in [false, true] {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let m = Monitor::new(l.local_addr().unwrap().port(), false).patient_for(Duration::from_millis(200));
+        let h = thread::spawn(move || { let (s, _) = l.accept().unwrap(); if !hangs_up { thread::sleep(Duration::from_millis(600)) } drop((s, l)) });
+        m.connect();
+        assert!(m.taken() && m.insert(Path::new("/x/a.d64")).is_err(), "hangs up: {hangs_up}");
+        h.join().unwrap();
+    }
+}
+
+/// VICE asks us what to do when a program crashes or its monitor is opened, and stands still until it hears.
+#[test]
+fn vice_is_never_left_waiting_for_an_answer() {
+    let (_m, mut s) = reached(false);
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    for _ in 0..2 {
+        s.write_all(b"An error occurred: Main CPU: JAM at $080D\n(C:$080d) ").unwrap();
+        assert_eq!(line(&mut s), "x\n");
+        // It isn't told again and again.
+        s.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        assert_eq!(line(&mut s), "");
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    }
+}
+
+#[test]
+fn a_vice_that_starts_late_is_still_reached() {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let m = Monitor::new(port, false);
+    let h = thread::spawn({ let m = m.clone(); move || m.connect() });
+    thread::sleep(Duration::from_millis(300));
+    let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let asked = Instant::now();
+    let (mut s, _) = l.accept().unwrap();
+    // The sooner the better: until then, anything else could get there first.
+    assert!(asked.elapsed() < Duration::from_millis(200), "{:?}", asked.elapsed());
+    line(&mut s);
+    s.write_all(b"(C:$fd75) ").unwrap();
+    h.join().unwrap();
+    assert!(!m.taken());
 }
 
 #[test]
@@ -258,6 +321,6 @@ fn the_next_program_is_started_in_the_same_vice() {
 
 #[test]
 fn a_vice_that_says_nothing_has_not_started_the_next_program() {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    assert!(Monitor(l.local_addr().unwrap().port()).autostart(Path::new("/x/2.prg")).is_err());
+    let (m, _s) = reached(false);
+    assert!(m.autostart(Path::new("/x/2.prg")).is_err());
 }

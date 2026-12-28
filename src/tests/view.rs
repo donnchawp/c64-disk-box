@@ -1052,8 +1052,24 @@ open(my $log, ">>", "$0.log"); $log->autoflush(1);
 print $log "started @ARGV\n";
 my ($port) = "@ARGV" =~ /127\.0\.0\.1:(\d+)/;
 my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $port, Listen => 5, ReuseAddr => 1) or die;
-while (my $c = $s->accept) { $c->autoflush(1); while (<$c>) { print $log $_; print $c "(C:\$e5cf) "; last if /^x$/ } close $c }
+my $c = $s->accept; $c->autoflush(1);
+while (<$c>) { print $log $_; close $s if /MonitorServer/; print $c "(C:\$e5cf) " unless /^x$/ }
 "#;
+#[cfg(unix)]
+#[test]
+fn a_vice_that_something_else_controls_is_closed_and_the_user_is_told() {
+    on_stage(|s| {
+        let w = World::new();
+        fs::write(w.at("vice/x64sc"), LISTENS.replace("$c->autoflush(1);", "close $c; close $s; sleep 30;")).unwrap();
+        let v = w.open(Csdb::default());
+        s.until("first disk", || !shown(&v).is_empty());
+        v.window.global::<Do>().invoke_run(shown(&v)[0].as_str().into());
+        assert!(v.window.get_playing());
+        s.until("it to close", || !v.window.get_playing());
+        assert!(v.window.get_status().contains("Another program"), "{}", v.window.get_status());
+    })
+}
+
 /// Six intros by six groups.
 fn at_the_show(s: &Stage, w: &World, seconds: u64) -> Rc<View> {
     fs::write(w.at("home/.assembly64/persistent/artifacts.json"), r#"[{"name":"CSDB-games","absoluteInstallationPath":"Games"},{"name":"CSDB-intros","absoluteInstallationPath":"Intros"}]"#).unwrap();

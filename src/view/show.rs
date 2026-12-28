@@ -86,13 +86,13 @@ impl View {
             let to = self.place.borrow().vice().join("Show").join(format!("{}-{}.prg", s.id, s.turn % 2 + 1));
             (s.id, s.shown.clone(), s.now.as_ref().map(|r| r.group.clone()).unwrap_or_default(), to)
         };
-        let (index, port, asker) = (self.place.borrow().index(), self.port.load(Ordering::SeqCst), self.number_opened);
+        let (index, monitor, asker) = (self.place.borrow().index(), self.vice_monitor(), self.number_opened);
         let mut rng = Rng(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64);
         std::thread::spawn(move || {
             let next = intros::prepare(&index, &lib, &shown, &last, &mut rng, &to).and_then(|n| {
                 // The first one starts with VICE itself.
                 let asked = Instant::now();
-                while port != 0 && Monitor(port).autostart(&to).is_err() {
+                while monitor.as_ref().is_some_and(|m| m.autostart(&to).is_err()) {
                     if asked.elapsed() > PATIENCE { anyhow::bail!("VICE stopped answering, so the show has ended.") }
                     std::thread::sleep(Duration::from_millis(500))
                 }
