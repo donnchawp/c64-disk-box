@@ -137,7 +137,8 @@ impl Monitor {
     pub fn connect(&self) {
         let (began, mut lost) = (Instant::now(), None::<Instant>);
         while matches!(*self.line(), Line::Waiting) {
-            let Ok(mut s) = TcpStream::connect_timeout(&([127, 0, 0, 1], self.0.port).into(), Duration::from_secs(1)) else {
+            // Windows is slow to say that nothing listens yet, so don't wait for it.
+            let Ok(mut s) = TcpStream::connect_timeout(&([127, 0, 0, 1], self.0.port).into(), Duration::from_millis(100)) else {
                 // VICE hung up on us and shut the door, but wasn't quitting. That wasn't us.
                 if lost.is_some_and(|l| l.elapsed() > self.0.patience / 10) { return self.settle(Line::Taken) }
                 // Some never listen.
