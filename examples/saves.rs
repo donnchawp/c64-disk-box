@@ -1,9 +1,9 @@
 //! Checks with the real VICE that something saved on the C64 is kept. Uses a made-up library in OUT_FOLDER.
 //! `cargo run --example saves -- OUT_FOLDER VICE_BIN_FOLDER` and again with `reopen` at the end.
 use anyhow::{bail, Context, Result};
-use c64_disk_box::{csdb::Fetch, place::Place, saves, store::Store, view::{self, Do}};
+use c64_disk_box::{csdb::Fetch, place::Place, saves, store::Store, vice::monitor, view::{self, Do}};
 use slint::{ComponentHandle, Model};
-use std::{fs, io::{Read, Write}, net::TcpStream, path::{Path, PathBuf}, process::Command, time::{Duration, Instant, SystemTime}};
+use std::{fs, io::Write, path::{Path, PathBuf}, process::Command, time::{Duration, Instant, SystemTime}};
 
 struct Never;
 impl Fetch for Never { fn get(&self, _: &str, _: &str) -> Result<Vec<u8>> { bail!("this check never asks CSDb") } }
@@ -17,13 +17,7 @@ async fn wait(secs: u64) {
     }).await
 }
 fn save(name: &str) {
-    let all = Command::new("ps").args(["-axo", "command"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    let port: u16 = all.lines().filter(|l| l.contains("-remotemonitor")).find_map(|l| l.split("ip4://127.0.0.1:").nth(1)?.split(' ').next()?.parse().ok()).unwrap_or(0);
-    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return println!("no VICE") };
-    let _ = s.set_read_timeout(Some(Duration::from_millis(400)));
-    let _ = s.write_all(format!("keybuf \\x0d10 rem hi\\x0dsave\"{name}\",8\\x0d\n").as_bytes());
-    let _ = s.read_to_end(&mut vec![]);
-    let _ = s.write_all(b"x\n");
+    if let Err(e) = monitor().context("no VICE").and_then(|m| m.ask(&[&format!("keybuf \\x0d10 rem hi\\x0dsave\"{name}\",8\\x0d")])) { println!("{e}") }
     std::thread::sleep(Duration::from_millis(200));
 }
 fn show(bin: &Path, dir: &Path) {

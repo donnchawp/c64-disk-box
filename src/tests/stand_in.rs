@@ -1,6 +1,6 @@
 //! Stands in for VICE in the window's tests, on any system. The tests build this as a program of its own.
 //! What it does besides running for a while is in "x64sc.does", beside it:
-//! saves (to the disk it started with), listens (answers its monitor), late (takes a while to start listening), brief (soon closes by itself).
+//! saves (to the disk it started with), listens (answers its monitor), late (takes a while to start listening), taken (hangs up and stops listening), brief (soon closes by itself).
 use std::{env, fs, io::{BufRead, BufReader, Write}, net::TcpListener, thread::sleep, time::Duration};
 
 fn main() {
@@ -17,14 +17,16 @@ fn main() {
     if does.contains("listens") {
         if does.contains("late") { sleep(Duration::from_secs(3)) }
         let port = all.iter().find_map(|a| a.strip_prefix("ip4://")).unwrap();
-        for s in TcpListener::bind(port).unwrap().incoming() {
-            let Ok(s) = s else { continue };
-            for line in BufReader::new(s.try_clone().unwrap()).lines() {
-                let Ok(line) = line else { break };
-                writeln!(log, "{line}").unwrap();
-                if (&s).write_all(b"(C:$e5cf) ").is_err() || line.starts_with('x') { break }
-            }
+        let mut door = Some(TcpListener::bind(port).unwrap());
+        let (s, _) = door.as_ref().unwrap().accept().unwrap();
+        if does.contains("taken") { drop((s, door)); return sleep(Duration::from_secs(30)) }
+        for line in BufReader::new(s.try_clone().unwrap()).lines() {
+            let Ok(line) = line else { break };
+            writeln!(log, "{line}").unwrap();
+            if line.contains("MonitorServer") { door = None }
+            if !line.starts_with('x') && (&s).write_all(b"(C:$e5cf) ").is_err() { break }
         }
+        drop(door)
     }
     sleep(Duration::from_secs(30))
 }

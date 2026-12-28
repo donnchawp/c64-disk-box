@@ -1063,6 +1063,20 @@ fn failing_to_make_a_disk_leaves_the_running_game_its_buttons() {
     })
 }
 
+#[test]
+fn a_vice_that_something_else_controls_is_closed_and_the_user_is_told() {
+    on_stage(|s| {
+        let w = World::new();
+        w.vice_does("listens, taken");
+        let v = w.open(Csdb::default());
+        s.until("first disk", || !shown(&v).is_empty());
+        v.window.global::<Do>().invoke_run(shown(&v)[0].as_str().into());
+        assert!(v.window.get_playing());
+        s.until("it to close", || !v.window.get_playing());
+        assert!(v.window.get_status().contains("Another program"), "{}", v.window.get_status());
+    })
+}
+
 /// Six intros by six groups.
 fn at_the_show(s: &Stage, w: &World, seconds: u64) -> Rc<View> {
     fs::write(w.at("home/.assembly64/persistent/artifacts.json"), r#"[{"name":"CSDB-games","absoluteInstallationPath":"Games"},{"name":"CSDB-intros","absoluteInstallationPath":"Intros"}]"#).unwrap();
