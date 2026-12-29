@@ -1,10 +1,11 @@
 import { Palette, ScrollView, ListView, LineEdit, ComboBox } from "std-widgets.slint";
-import { Tile, Row, Line, GroupLine, ItemLine, PartyLine, MoreLine, YearLink, Disk, DiskBox, C, Do, Btn, Mark, Pick, TileView, BoxView, BarMenu, Link, GroupName } from "parts.slint";
+import { Tile, Row, Line, GroupLine, ItemLine, PartyLine, MoreLine, YearLink, Disk, DiskBox, C, Do, Btn, Mark, Pick, TileView, BoxView, BarMenu, Link, GroupName, Scan, Choice } from "parts.slint";
+import { GameInfo, Near, Maker, GameView, WhichGame, Large } from "game.slint";
 export { Do }
 export struct SetupRow { name: string, about: string, fixed: bool }
 export struct KindRow { kind: string, setup: string }
 export struct FileRow { name: string, disk: int }
-export enum Page { mixed, box, tiles, versions, settings, disks, empty, found, group, competitions, old, show }
+export enum Page { mixed, box, tiles, versions, settings, disks, empty, found, group, competitions, old, show, game }
 
 component Chip inherits Rectangle {
     in property <string> text; in property <bool> on; callback clicked;
@@ -30,12 +31,12 @@ component Lines inherits ListView {
     in property <int> stamp;
     changed stamp => { self.content-y = 0; }
     for l in lines: Rectangle {
-        height: l.header != "" ? 42px : l.group != "" || l.party != "" || l.more != "" ? 40px : 50px;
+        height: l.header != "" ? 42px : l.group != "" || l.party != "" || l.more != "" ? 40px : l.big ? 116px : 50px;
         if l.header != "": Text { x: 32px; y: 14px; text: l.header; font-size: 18px; font-weight: 700; color: C.ink; }
         if l.group != "": GroupLine { x: 20px; width: parent.width - 48px; line: l; }
         if l.party != "": PartyLine { x: 20px; width: parent.width - 48px; line: l; }
         if l.more != "": MoreLine { x: 20px; width: parent.width - 48px; line: l; }
-        if l.header == "" && l.group == "" && l.party == "" && l.more == "": ItemLine { x: 20px; width: parent.width - 48px; line: l; }
+        if l.header == "" && l.group == "" && l.party == "" && l.more == "": ItemLine { x: 20px; width: parent.width - 48px; wide: root.width - 48px; line: l; }
     }
 }
 component Kinds inherits HorizontalLayout {
@@ -139,6 +140,40 @@ export component App inherits Window {
     in property <string> new-cartridge;
     in property <string> settings-message;
     in property <[FileRow]> disk-files;
+
+    // GameBase64, if it is used, and what to say about it in Settings.
+    // The list is of games somebody made, not of a group's releases.
+    in property <bool> group-only-games;
+    in property <bool> gamebase-used;
+    in property <string> gamebase-place;
+    in property <string> gamebase-note;
+    callback choose-gamebase();
+    callback remove-gamebase();
+    in property <GameInfo> game;
+    in-out property <length> game-scroll;
+    // It isn't known which game it is, so these are the choices.
+    in property <bool> game-asking;
+    in property <[Choice]> game-choices;
+    in property <[Scan]> game-shots;
+    in property <[Scan]> game-extras;
+    in property <[string]> game-papers;
+    in property <[Maker]> game-makers;
+    in property <[Near]> game-near;
+    in property <[Line]> game-lines;
+    callback run-game();
+    callback choose-game(int);
+    callback not-this-game();
+    callback all-game-versions();
+    callback open-paper(int);
+    callback open-near(int);
+    callback find-maker(string);
+    // The picture shown large, if any.
+    in property <bool> looking;
+    in property <Scan> large;
+    in property <int> looking-among;
+    callback look-at(int);
+    callback step-look(int);
+    callback stop-looking();
 
     callback search-shelf(string);
     callback set-found-kind(int);
@@ -336,7 +371,7 @@ export component App inherits Window {
                         padding: 32px; padding-bottom: 10px; spacing: 12px; vertical-stretch: 0;
                         HorizontalLayout { spacing: 12px; Heading { text: "Found in your library"; horizontal-stretch: 1; } Btn { strong: false; text: "Clear search"; clicked => { root.shelf-search = ""; root.search-shelf(""); } } }
                         Kinds { kinds: kinds; kind: found-kind; pick(i) => { root.set-found-kind(i); } }
-                        Plain { text: found-summary; }
+                        if found-summary != "": Plain { text: found-summary; }
                     }
                     Lines { lines: found-lines; stamp: found-stamp; }
                 }
@@ -345,7 +380,7 @@ export component App inherits Window {
                     VerticalLayout {
                         padding: 32px; padding-bottom: 10px; spacing: 12px; vertical-stretch: 0;
                         HorizontalLayout { spacing: 12px; Btn { strong: false; text: "Back"; clicked => { root.back(); } } Heading { text: group-heading; horizontal-stretch: 1; } }
-                        Kinds { kinds: kinds; kind: group-kind; pick(i) => { root.set-group-kind(i); } }
+                        if !group-only-games: Kinds { kinds: kinds; kind: group-kind; pick(i) => { root.set-group-kind(i); } }
                         Plain { text: group-summary; }
                     }
                     Lines { lines: group-lines; stamp: group-stamp; }
@@ -409,6 +444,13 @@ export component App inherits Window {
                     }
                     Lines { lines: watched-lines; }
                 }
+                if page == Page.game && !game-asking: GameView {
+                    content-y <=> game-scroll;
+                    game: root.game; shots: game-shots; extras: game-extras; papers: game-papers; makers: game-makers; near: game-near; lines: game-lines;
+                    back => { root.back(); } run => { root.run-game(); } star => { Do.star(root.game.key); } change => { root.not-this-game(); } look(i) => { root.look-at(i); } paper(i) => { root.open-paper(i); }
+                    find-maker(n) => { root.find-maker(n); } open-near(i) => { root.open-near(i); } all-versions => { root.all-game-versions(); }
+                }
+                if page == Page.game && game-asking: WhichGame { name: root.game.name; choices: game-choices; back => { root.back(); } choose(i) => { root.choose-game(i); } }
                 if page == Page.empty: VerticalLayout {
                     padding: 60px; spacing: 14px; alignment: center;
                     Heading { text: heading; horizontal-alignment: center; }
@@ -470,6 +512,11 @@ export component App inherits Window {
                         HorizontalLayout { spacing: 12px; Text { width: 100px; text: "Your disks"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: our-place; horizontal-stretch: 1; vertical-alignment: center; } Btn { strong: false; text: "Change…"; clicked => { root.choose-place(); } } }
                         Plain { text: "Everything this app keeps is in that folder: your boxes and stars, screenshots, and disks you saved to. Changing it moves them all."; }
                         Rectangle { height: 6px; }
+                        Head2 { text: "GameBase64"; }
+                        Plain { text: "If you have the GameBase64 collection, choose the folder with its .sqlitedb file in it. Click the name of a game to see its screenshots, covers, adverts, manual and notes. This app never changes that folder."; }
+                        HorizontalLayout { spacing: 12px; Text { width: 100px; text: "Folder"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: gamebase-place; horizontal-stretch: 1; vertical-alignment: center; } if gamebase-used: Btn { strong: false; text: "Remove"; clicked => { root.remove-gamebase(); } } Btn { strong: false; text: gamebase-used ? "Change…" : "Choose folder…"; clicked => { root.choose-gamebase(); } } }
+                        if gamebase-note != "": Plain { text: gamebase-note; }
+                        Rectangle { height: 6px; }
                         Head2 { text: "About"; }
                         Plain { text: "Everything in your library comes from Assembly64, which is free. If you enjoy it, please support the people who make it."; }
                         HorizontalLayout {
@@ -500,6 +547,7 @@ export component App inherits Window {
             }
         }
     }
+    if looking: Large { width: 100%; height: 100%; scan: large; several: looking-among > 1; step(n) => { root.step-look(n); } close => { root.stop-looking(); } }
     if moving: Rectangle {
         background: #211d30d0;
         TouchArea { }

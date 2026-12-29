@@ -5,10 +5,21 @@ export struct Tile {
     starred: bool, liked: bool, has-image: bool, image: image,
     // How many versions the library has, on an old disk.
     others: int,
+    // Its name opens a page about the game.
+    page: bool,
 }
 export struct Row { header: string, tiles: [Tile] }
 // One line of a list: a heading, a competition, a way to see more, a group or a release.
-export struct Line { header: string, party: string, fresh: bool, title: string, more: string, group: string, count: string, liked: bool, kind: string, tile: Tile }
+// A picture that is shown small until it is clicked.
+// `at` is its place among all of them, as some may not have been read yet.
+export struct Scan { label: string, image: image, ready: bool, at: int }
+export struct Choice { id: int, name: string, about: string, image: image, ready: bool }
+export struct Line {
+    // Tall enough for a picture.
+    big: bool,
+    // What GameBase says about a game, some of its covers and adverts, or the games it could be.
+    about: string, covers: [Scan], games: [Choice], more-games: int,
+    header: string, party: string, fresh: bool, title: string, more: string, group: string, count: string, liked: bool, kind: string, tile: Tile }
 export struct Disk { id: string, title: string, subtitle: string, look: int }
 // One that opens has a page instead of disks: 1 for competitions, 2 for old disks, 3 for the intro show.
 export struct DiskBox { name: string, date: string, opens: int, disks: [Disk] }
@@ -33,6 +44,11 @@ export global Do {
     callback like(group: string);
     callback visit(key: string);
     callback open-group(name: string);
+    callback open-game(key: string);
+    // Opens one of the games a release could be.
+    callback open-one(key: string, id: int);
+    // Shows one of a game's covers large.
+    callback look(key: string, cover: int);
     callback open-party(id: string);
     callback star-party(id: string);
     callback show-more();
@@ -97,6 +113,18 @@ export component GroupName inherits Rectangle {
     t := Text { x: 0; width: 100%; text: root.name; font-size: size; font-weight: weight; color: a.has-hover ? C.blue : ink; overflow: elide; }
     if a.has-hover: Rectangle { x: 0; y: t.y + t.height - 1px; width: min(parent.width, t.preferred-width); height: 1px; background: C.blue; }
     a := TouchArea { mouse-cursor: pointer; clicked => { Do.open-group(root.name); } }
+}
+
+// What a release is called. If it is a game that GameBase knows, a click opens its page.
+component Title inherits Rectangle {
+    in property <Tile> tile;
+    in property <string> text: tile.name;
+    in property <length> size: 14px;
+    min-width: 0px; preferred-width: t.preferred-width; preferred-height: t.preferred-height; vertical-stretch: 0;
+    t := Text { x: 0; width: 100%; text: root.text; font-size: size; font-weight: 700; color: tile.page && a.has-hover ? C.blue : C.ink; overflow: elide; }
+    if tile.page && a.has-hover: Rectangle { x: 0; y: t.y + t.height - 1px; width: min(parent.width, t.preferred-width); height: 1px; background: C.blue; }
+    a := TouchArea { x: 0; width: tile.page ? min(parent.width, t.preferred-width) : 0px; mouse-cursor: pointer; clicked => { Do.open-game(tile.key); } }
+    if tile.page: Rectangle { width: 0px; height: 0px; accessible-role: button; accessible-label: "About " + tile.name; accessible-action-default => { Do.open-game(tile.key); } }
 }
 
 // Opens a CSDb page in the browser.
@@ -185,7 +213,7 @@ export component TileView inherits Rectangle {
     Screen { x: 0; y: 0; width: 192px; height: 136px; tile: root.tile; }
     if tile.is-new: Tag { x: 6px; y: 6px; text: "New"; }
     if tile.ai: Tag { x: 192px - self.width - 6px; y: 110px; text: "AI"; paper: #d8d4e6; }
-    Text { x: 0; y: 142px; width: tile.on-csdb ? 138px : 164px; text: (tile.place > 0 ? tile.place + ". " : "") + tile.name; font-size: 14px; font-weight: 700; color: C.ink; overflow: elide; }
+    Title { x: 0; y: 142px; width: tile.on-csdb ? 138px : 164px; height: self.preferred-height; tile: root.tile; text: (tile.place > 0 ? tile.place + ". " : "") + tile.name; }
     if tile.versions <= 1: Mark { x: 168px; y: 139px; shape: "★"; on: tile.starred; lit: #c08a00; label: "Favourite " + tile.name; tip: tile.starred ? "Remove from favourites" : "Add to favourites"; clicked => { Do.star(tile.key); } }
     if tile.on-csdb: Mark { x: 143px; y: 139px; shape: "↗"; unlit: C.blue; label: "Open " + tile.name + " on CSDb"; tip: "Open on CSDb"; clicked => { Do.visit(tile.key); } }
     // The group is shortened before the date is.
@@ -238,20 +266,47 @@ export component MoreLine inherits Rectangle {
 export component ItemLine inherits Rectangle {
     in property <Line> line;
     property <Tile> tile: line.tile;
+    // How wide the list is, to know how many covers or games there is space for once the name has some.
+    in property <length> wide;
+    property <int> room: max(0, floor((wide - 600px) / 110px));
+    property <int> game-room: max(0, floor((wide - 400px) / 140px));
+    property <int> unseen: line.more-games + max(0, line.games.length - game-room);
     Strip { enabled: !tile.empty; label: tile.versions > 1 ? "Versions of " + tile.name : "Run " + tile.name; clicked => { Do.run(tile.key); } }
     HorizontalLayout {
         padding-left: 12px; padding-right: 12px; spacing: 10px;
+        if line.big && line.games.length == 0: VerticalLayout { alignment: center; Rectangle { width: 160px; height: 104px; border-radius: 3px; clip: true; background: tile.has-image ? #000 : #e2e0e9; Image { width: 100%; height: 100%; source: tile.image; image-fit: contain; image-rendering: pixelated; } } }
         VerticalLayout {
-            alignment: center; horizontal-stretch: 1; min-width: 60px;
-            Text { text: tile.name; color: C.ink; font-size: 14px; font-weight: 700; overflow: elide; }
+            alignment: center; horizontal-stretch: 1; min-width: 60px; spacing: 2px;
+            Title { tile: root.tile; }
             HorizontalLayout {
                 alignment: start;
                 Text { text: line.kind + (tile.group != "" ? ", " : ""); color: C.quiet; font-size: 13px; }
                 if tile.group != "": GroupName { name: tile.group; }
                 if tile.date != "": Text { text: ", " + tile.date; color: C.quiet; font-size: 13px; }
             }
+            if line.about != "": Text { text: line.about; color: C.quiet; font-size: 13px; overflow: elide; }
+            if unseen > 0: Text { text: "and " + unseen + " more games with this name"; color: C.quiet; font-size: 13px; }
         }
-        if tile.has-image: VerticalLayout { alignment: center; Rectangle { width: 58px; height: 41px; border-radius: 2px; clip: true; background: #000; Image { width: 100%; height: 100%; source: tile.image; image-fit: contain; image-rendering: pixelated; } } }
+        if tile.has-image && !line.big: VerticalLayout { alignment: center; Rectangle { width: 58px; height: 41px; border-radius: 2px; clip: true; background: #000; Image { width: 100%; height: 100%; source: tile.image; image-fit: contain; image-rendering: pixelated; } } }
+        for c[i] in line.covers: VerticalLayout {
+            alignment: center;
+            if i < room: Rectangle {
+                width: 100px; height: 104px; border-radius: 3px; clip: true; background: look.has-hover ? #d4d1df : #e2e0e9;
+                accessible-role: button; accessible-label: "Look at " + c.label + " of " + tile.name; accessible-action-default => { Do.look(tile.key, c.at); }
+                Image { width: 100%; height: 100%; source: c.image; image-fit: contain; }
+                look := TouchArea { mouse-cursor: pointer; clicked => { Do.look(tile.key, c.at); } }
+            }
+        }
+        for g[i] in line.games: VerticalLayout {
+            alignment: center;
+            if i < game-room: Rectangle {
+                width: 130px; height: 104px;
+                accessible-role: button; accessible-label: g.name + ", " + g.about; accessible-action-default => { Do.open-one(tile.key, g.id); }
+                Rectangle { x: 0; y: 0; width: 130px; height: 72px; border-radius: 3px; clip: true; background: #000; Image { width: 100%; height: 100%; source: g.image; image-fit: contain; image-rendering: pixelated; } }
+                Text { x: 0; y: 74px; width: 100%; height: 30px; wrap: word-wrap; text: g.about; font-size: 12px; color: one.has-hover ? C.blue : C.quiet; overflow: elide; }
+                one := TouchArea { mouse-cursor: pointer; clicked => { Do.open-one(tile.key, g.id); } }
+            }
+        }
         if tile.ai: VerticalLayout { alignment: center; Tag { text: "AI"; paper: #d8d4e6; } }
         if tile.versions <= 1: VerticalLayout { alignment: center; HorizontalLayout {
             if tile.on-csdb: Mark { shape: "↗"; unlit: C.blue; label: "Open " + tile.name + " on CSDb"; tip: "Open on CSDb"; clicked => { Do.visit(tile.key); } }
@@ -275,7 +330,7 @@ export component Pick inherits VerticalLayout {
     Screen { width: shot-width; height: shot-width * 272 / 384; tile: root.tile; }
     HorizontalLayout {
         spacing: 4px; height: 34px;
-        Text { text: tile.name; color: C.ink; font-size: big ? 24px : 16px; font-weight: 700; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+        VerticalLayout { alignment: center; horizontal-stretch: 1; Title { tile: root.tile; size: big ? 24px : 16px; } }
         VerticalLayout { alignment: center; Mark { shape: "★"; on: tile.starred; lit: #c08a00; label: "Favourite " + tile.name; tip: tile.starred ? "Remove from favourites" : "Add to favourites"; clicked => { Do.star(tile.key); } } }
         Btn { text: "Run"; clicked => { Do.run(tile.key); } }
         RunWith { key: tile.key; }

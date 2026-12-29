@@ -139,7 +139,7 @@ pub fn follow(s: &Store, new_key: &dyn Fn(&str) -> Option<String>) -> Result<Vec
         moved.extend(releases.iter().filter_map(|r| Some((r.key.clone(), new.get(&r.key)?.clone()))));
     }
     // Everything else the person has decided about a release. Saves also name the file.
-    for space in ["release setup", "disks", "saved disk"] {
+    for space in ["release setup", "disks", "saved disk", "game of"] {
         for (old, value) in s.all::<serde_json::Value>(space) {
             let (key, rest) = old.split_once('\n').map_or((old.as_str(), String::new()), |(k, f)| (k, format!("\n{f}")));
             let Some(now) = new_key(key) else { continue };

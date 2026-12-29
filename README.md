@@ -28,6 +28,7 @@ The first time you open it, macOS will ask if it can use your Documents folder, 
 - **★** keeps a release, or a whole disk, in your favourites.
 - **♥** is for groups. If you like a group, new disks will try to include one of their games.
 - **Click a group's name** anywhere to see everything of theirs in your library.
+- **Click a game's name** to read about it, if you have GameBase64. There's more about that below.
 - **Find anything** at the top left searches your disks, the competitions and your whole Assembly64 library by name or group. It works offline.
 - **Competitions** shows every competition in your library, a year at a time. Open one to see who came where, and to get to the same party in other years. If the latest update added to one, it says **New** beside it.
 - **Run** starts VICE. Use the arrow beside it to pick a different setup, and it'll remember that for the release.
@@ -49,6 +50,16 @@ Open the app after Assembly64 updates, before you restart Assembly64. It clears 
 Click **Disks**, then pick a year, or let the app pick one, and it makes a disk of three demos and three games from your library. It goes for cracked games where it can, because you get the intros too. Sometimes those are better than the game! Each game links to all the other versions you have.
 
 The library doesn't say when a game came out, so the app looks for its music in the HVSC collections and uses the year from that. It's wrong now and then, and a game with no date might turn up as a surprise.
+
+## GameBase64
+
+If you have the [GameBase64](https://gb64.com) collection, choose its folder in **Settings**. Click the name of a game and you'll get its screenshots, covers, adverts, manual and notes, along with all the versions of it in your library. Clicking the picture still runs it.
+
+You can search for the people who made a game too. Try "Rob Hubbard" or "Thalamus".
+
+Lots of games have the same name. There are sixty called Mastermind! If the app can't tell which one you have, it'll ask, and it remembers what you said. It goes by the title for cracks, so if it gets one wrong, click **Not this game?**
+
+The app only reads the GameBase64 folder. You don't need it for anything else in here.
 
 ## Intro show
 
