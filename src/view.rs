@@ -447,7 +447,8 @@ impl View {
         looks.start(TimerMode::Repeated, Duration::from_millis(250), move || if let Some(v) = me.upgrade() {
             v.ask_about_games();
             v.show_new_pictures();
-            if v.typed.get().is_some_and(|t| t.elapsed() < TYPING) { return }
+            // Until the results of a search arrive, what is on screen is from the one before it.
+            if v.typed.get().is_some_and(|t| t.elapsed() < TYPING) || v.fresh.get() && v.looking.borrow().is_some() { return }
             let w = v.wanted.take();
             if !w.is_empty() { let _ = v.ask.send(Ask::Show(w)); }
         });
