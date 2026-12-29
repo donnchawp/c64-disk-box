@@ -30,7 +30,7 @@ impl Stage {
     /// Runs it while whatever its threads have to say is late.
     fn run_unanswered(&self, ms: u64) { self.go(ms, false) }
     /// What the window looks like now.
-    fn picture(&self) -> Vec<u16> {
+    pub fn picture(&self) -> Vec<u16> {
         let mut b = vec![Rgb565Pixel(0); 1200 * 860];
         self.0.request_redraw();
         self.0.draw_if_needed(|r| { r.render(&mut b, 1200); });
@@ -357,7 +357,7 @@ fn a_search_finds_things_in_the_library_and_runs_them() {
         assert!(v.window.get_found_lines().row_data(3).unwrap().tile.starred);
         // What the group made is one click further.
         v.window.global::<Do>().invoke_open_group("Fairlight".into());
-        s.until("the group's releases", || v.window.get_group_lines().iter().map(|l| l.tile.name.to_string()).collect::<Vec<_>>() == ["Leaving Teramis", "Legacy"]);
+        s.until("the group's releases", || group_lines(&v).iter().map(|l| l.tile.name.to_string()).collect::<Vec<_>>() == ["Leaving Teramis", "Legacy"]);
         assert_eq!(v.window.get_page(), Page::Group);
         v.window.invoke_back();
         assert_eq!((v.window.get_page(), found(&v).len()), (Page::Found, 4));
@@ -877,6 +877,9 @@ fn adding_a_csdb_link_brings_a_competitions_titles_and_pictures() {
 }
 
 /// Demos and dated games from 1988, and demos from 1990. All of them can be run.
+/// The list on a group's or a year's page.
+pub fn group_lines(v: &View) -> slint::ModelRc<view::Line> { v.window.get_group_lists().iter().find(|l| l.id == v.window.get_group_list()).map(|l| l.lines).unwrap_or_default() }
+fn group_stamp(v: &View) -> i32 { v.window.get_group_lists().iter().find(|l| l.id == v.window.get_group_list()).map_or(0, |l| l.stamp) }
 fn with_old_things() -> World {
     let w = World::new();
     let folders = [("CSDB-games", "Games"), ("CSDB-demos-year", "Demos"), ("HVSC-musicians", "Music")].map(|(n, f)| format!(r#"{{"name":"{n}","absoluteInstallationPath":"{f}"}}"#));
@@ -933,7 +936,7 @@ fn a_year_can_be_browsed_without_making_a_disk() {
         let w = with_old_things();
         let v = at_old_disks(s, &w);
         v.window.invoke_browse_year(1988);
-        s.until("the year", || v.window.get_page() == Page::Group && v.window.get_group_lines().iter().count() == 15);
+        s.until("the year", || v.window.get_page() == Page::Group && group_lines(&v).iter().count() == 15);
         v.window.invoke_back();
         assert_eq!((v.window.get_page(), made(&v)), (Page::Old, vec![]));
     })
@@ -975,21 +978,21 @@ fn a_long_year_shows_the_rest_where_the_list_ended() {
         let w = with_old_things();
         for n in 0..200 { super::touch(&w.at("lib/Demos"), &format!("1988/Crowd {n}/Part {n}/a.d64")) }
         let v = at_old_disks(s, &w);
-        let names = |v: &View| v.window.get_group_lines().iter().filter(|l| l.more.is_empty()).map(|l| l.tile.name.to_string()).collect::<Vec<_>>();
-        let more = |v: &View| v.window.get_group_lines().iter().map(|l| l.more).filter(|m| !m.is_empty()).count();
+        let names = |v: &View| group_lines(v).iter().filter(|l| l.more.is_empty()).map(|l| l.tile.name.to_string()).collect::<Vec<_>>();
+        let more = |v: &View| group_lines(v).iter().map(|l| l.more).filter(|m| !m.is_empty()).count();
         v.window.invoke_browse_year(1988);
         s.until("the year", || names(&v).len() == 200);
         assert_eq!(more(&v), 1);
-        let (had, top) = (names(&v), v.window.get_group_stamp());
+        let (had, top) = (names(&v), group_stamp(&v));
         v.window.global::<Do>().invoke_show_more();
         s.until("the rest", || names(&v).len() == 215);
         assert_eq!((&names(&v)[..200], more(&v)), (&had[..], 0));
-        assert_eq!(v.window.get_group_stamp(), top, "it went back to the top");
+        assert_eq!(group_stamp(&v), top, "it went back to the top");
         // Another kind starts from the beginning again, even if the old row is clicked before its answer comes.
         v.window.invoke_set_group_kind(1);
         v.window.global::<Do>().invoke_show_more();
         s.until("its demos", || names(&v).len() == 209);
-        assert!(v.window.get_group_stamp() > top, "it starts half way down");
+        assert!(group_stamp(&v) > top, "it starts half way down");
         v.window.invoke_set_group_kind(0);
         s.until("both", || names(&v).len() == 200 && more(&v) == 1);
         v.close();
@@ -1052,9 +1055,9 @@ fn more_from_a_year_and_every_version_lead_back_to_the_disk() {
         s.until("a disk", || shown(&v).len() == 6 && v.window.get_page() == Page::Mixed);
         let had = shown(&v);
         v.window.invoke_open_box_page();
-        s.until("the year", || v.window.get_group_lines().iter().count() == 15);
+        s.until("the year", || group_lines(&v).iter().count() == 15);
         v.window.invoke_set_group_kind(1);
-        s.until("its demos", || v.window.get_group_lines().iter().count() == 9);
+        s.until("its demos", || group_lines(&v).iter().count() == 9);
         v.window.invoke_back();
         assert_eq!((v.window.get_page(), shown(&v)), (Page::Mixed, had.clone()));
         let game = v.window.get_picks().iter().nth(3).unwrap();
@@ -1079,12 +1082,12 @@ fn going_back_from_a_group_returns_to_the_list_it_was_clicked_in() {
         s.until("a disk", || shown(&v).len() == 6 && v.window.get_page() == Page::Mixed);
         v.window.invoke_open_box_page();
         v.window.invoke_set_group_kind(1);
-        let names = || v.window.get_group_lines().iter().map(|l| l.tile.name.to_string()).collect::<Vec<_>>();
+        let names = || group_lines(&v).iter().map(|l| l.tile.name.to_string()).collect::<Vec<_>>();
         s.until("the year's demos", || names().len() == 9);
-        let (year, group) = (names(), v.window.get_group_lines().iter().next().unwrap().tile.group);
+        let (year, group) = (names(), group_lines(&v).iter().next().unwrap().tile.group);
         let heading = v.window.get_group_heading();
         v.window.global::<Do>().invoke_open_group(group.clone());
-        s.until("the group's releases", || !names().is_empty() && v.window.get_group_lines().iter().all(|l| l.tile.group == group));
+        s.until("the group's releases", || !names().is_empty() && group_lines(&v).iter().all(|l| l.tile.group == group));
         assert_eq!((v.window.get_group_heading(), v.window.get_group_kind()), (group, 0));
         v.window.invoke_back();
         s.until("the year again", || names() == year);
@@ -1327,7 +1330,7 @@ fn a_list_says_what_contains_ai_on_the_picture_or_beside_the_buttons_without_one
             let drawn = |ai: bool| {
                 let mut line = view::Line { big: has_image, ..Default::default() };
                 (line.tile.name, line.tile.ai, line.tile.has_image) = ("Legacy".into(), ai, has_image);
-                v.window.set_group_lines(slint::ModelRc::new(slint::VecModel::from(vec![line])));
+                v.window.set_group_lists(slint::ModelRc::new(slint::VecModel::from(vec![view::GroupList { id: v.window.get_group_list(), stamp: 0, lines: slint::ModelRc::new(slint::VecModel::from(vec![line])) }])));
                 s.picture()
             };
             let (without, with) = (drawn(false), drawn(true));

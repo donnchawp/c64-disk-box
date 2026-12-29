@@ -5,6 +5,7 @@ export { Do }
 export struct SetupRow { name: string, about: string, fixed: bool }
 export struct KindRow { kind: string, setup: string }
 export struct FileRow { name: string, disk: int }
+export struct GroupList { id: int, lines: [Line], stamp: int }
 export enum Page { mixed, box, tiles, versions, settings, disks, empty, found, group, competitions, old, show, game }
 
 component Chip inherits Rectangle {
@@ -94,11 +95,12 @@ export component App inherits Window {
     in property <string> found-summary;
     in property <int> found-kind;
     in property <int> found-stamp;
-    in property <[Line]> group-lines;
+    /// Each list that can be gone back to stays where it was.
+    in property <[GroupList]> group-lists;
+    in property <int> group-list;
     in property <string> group-heading;
     in property <string> group-summary;
     in property <int> group-kind;
-    in property <int> group-stamp;
     in property <[Line]> year-lines;
     in property <string> year-summary;
     in property <int> year;
@@ -385,7 +387,7 @@ export component App inherits Window {
                         if !group-only-games: Kinds { kinds: kinds; kind: group-kind; pick(i) => { root.set-group-kind(i); } }
                         Plain { text: group-summary; }
                     }
-                    Lines { lines: group-lines; stamp: group-stamp; }
+                    Rectangle { for l in group-lists: Lines { visible: l.id == group-list; lines: l.lines; stamp: l.stamp; } }
                 }
                 VerticalLayout {
                     visible: page == Page.competitions; width: 100%; height: 100%;
