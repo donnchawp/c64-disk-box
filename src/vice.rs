@@ -45,7 +45,7 @@ pub fn setup_for(s: &Store, key: &str, kind: Kind, file: &Path) -> Setup {
         .find_map(|n| all.iter().find(|x| x.name == n).cloned()).unwrap_or_else(|| all[0].clone())
 }
 
-/// Stock settings: anything not named here is VICE's default.
+/// What the default settings start as: anything not named here is VICE's default.
 pub const STANDARD: &str = "[Version]\nConfigVersion=3.9\n\n[C64SC]\nSaveResourcesOnExit=0\nConfirmOnExit=0\n";
 
 pub struct Start<'a> { pub setup: &'a Setup, pub file: &'a Path, pub port: u16, pub standard: &'a Path, pub flip_list: Option<&'a Path>, /** What a memory expansion holds, and its size in KB. */ pub memory: Option<(&'a Path, u32)> }
@@ -65,6 +65,8 @@ pub fn arguments(s: &Start) -> Vec<OsString> {
     if let Some(c) = s.setup.cartridge.as_deref().filter(|_| !cartridge_game && s.memory.is_none()) { add("-cartcrt", c) }
     if let Some(f) = s.flip_list { add("-flipname", f) }
     add(if cartridge_game { "-cartcrt" } else { "-autostart" }, s.file);
+    // If the default settings were saved in a run that had a memory expansion, they have it too.
+    if s.memory.is_none() && !s.setup.own && s.setup.config.is_none() { a.push("+reu".into()) }
     // The size comes first, or VICE tries the image at the wrong one. The library's own file must never be written to.
     if let Some((image, size)) = s.memory.filter(|_| takes_memory(s.file)) { a.extend(["-reusize".into(), size.to_string().into(), "+reuimagerw".into(), "-reuimage".into(), image.into(), "-reu".into()]) }
     a.extend(["-remotemonitor".into(), "-remotemonitoraddress".into(), format!("ip4://127.0.0.1:{}", s.port).into()]);
@@ -281,7 +283,8 @@ impl Vice {
     fn launch(bin: &Path, setup: &Setup, file: &Path, sides: &[PathBuf], memory: Option<&Path>, dir: &Path, arguments: fn(&Start) -> Vec<OsString>) -> Result<Vice> {
         let (standard, flips) = (dir.join("standard.ini"), dir.join("disks.vfl"));
         fs::create_dir_all(dir)?;
-        fs::write(&standard, STANDARD)?;
+        // Whatever was saved in it since is kept. VICE warns about settings from another version until they're saved again.
+        if !standard.is_file() { fs::write(&standard, STANDARD)? }
         fs::write(&flips, flip_list(sides))?;
         for f in [&setup.config, &setup.cartridge].into_iter().flatten() {
             if !f.is_file() { bail!("{} needs {}, which isn't there", setup.name, f.display()) }

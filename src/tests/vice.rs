@@ -324,3 +324,32 @@ fn a_vice_that_says_nothing_has_not_started_the_next_program() {
     let (m, _s) = reached(false);
     assert!(m.autostart(Path::new("/x/2.prg")).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn what_is_saved_in_vice_with_the_default_settings_is_there_the_next_time() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (bin, used) = (d.path().join("x64sc"), d.path().join("used"));
+    // Notes the settings it was given, then saves its own over them, as VICE does when asked to.
+    std::fs::write(&bin, format!("#!/bin/sh\ncat \"$2\" > '{0}.new'\nprintf '[Version]\\nConfigVersion=3.10\\n' > \"$2\"\nmv '{0}.new' '{0}'\nexec sleep 30\n", used.display())).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = || {
+        let _ = std::fs::remove_file(&used);
+        let _v = Vice::start(d.path(), &Setup::default(), Path::new("/x/a.t64"), &[], None, &d.path().join("t")).unwrap();
+        let since = Instant::now();
+        while !used.exists() { assert!(since.elapsed() < Duration::from_secs(20), "VICE didn't start"); thread::sleep(Duration::from_millis(10)) }
+        std::fs::read_to_string(&used).unwrap()
+    };
+    assert_eq!(run(), STANDARD);
+    assert_eq!(run(), "[Version]\nConfigVersion=3.10\n");
+}
+
+#[test]
+fn a_memory_expansion_saved_with_the_default_settings_is_only_for_the_run_that_needs_it() {
+    let with = |setup: Setup, memory| args_with(setup, "/x/a.prg", None, memory);
+    assert!(has(&with(Setup::default(), None), &["+reu"]));
+    assert!(!has(&with(Setup::default(), Some((Path::new("/x/a.reu"), 512))), &["+reu"]));
+    // Someone's own settings may have one on purpose.
+    for s in [Setup { config: Some("/my/config".into()), ..Default::default() }, Setup { own: true, ..Default::default() }] { assert!(!has(&with(s, None), &["+reu"])) }
+}
