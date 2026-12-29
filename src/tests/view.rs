@@ -928,6 +928,18 @@ fn an_old_disk_is_made_opened_and_replaced() {
 }
 
 #[test]
+fn a_year_can_be_browsed_without_making_a_disk() {
+    on_stage(|s| {
+        let w = with_old_things();
+        let v = at_old_disks(s, &w);
+        v.window.invoke_browse_year(1988);
+        s.until("the year", || v.window.get_page() == Page::Group && v.window.get_group_lines().iter().count() == 15);
+        v.window.invoke_back();
+        assert_eq!((v.window.get_page(), made(&v)), (Page::Old, vec![]));
+    })
+}
+
+#[test]
 fn surprise_me_prefers_a_year_without_a_disk() {
     on_stage(|s| {
         let w = with_old_things();

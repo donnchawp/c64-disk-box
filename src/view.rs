@@ -354,6 +354,10 @@ impl View {
         act!(on_all_versions, |v, name| { let q = Query::Title(name.into()); *v.family.borrow_mut() = Some(q.clone()); v.ask_for(q) });
         on!(on_open_old, |v| v.open_old());
         on!(on_make_old, |v, year| v.make_old(year));
+        on!(on_browse_year, |v, year| {
+            v.show_group_page(&format!("Everything from {year}"));
+            v.look_at_year(year)
+        });
         on!(on_surprise, |v| v.surprise());
         on!(on_open_show, |v| v.open_show());
         on!(on_play_show, |v| v.play_show());

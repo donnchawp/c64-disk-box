@@ -49,7 +49,7 @@ Open the app after Assembly64 updates, before you restart Assembly64. It clears 
 
 ## Disks from any year
 
-Click **Disks**, then pick a year, or let the app pick one, and it makes a disk of three demos and three games from your library. It goes for cracked games where it can, because you get the intros too. Sometimes those are better than the game! Each game links to all the other versions you have.
+Click **Disks**, then pick a year, or let the app pick one, and it makes a disk of three demos and three games from your library. It goes for cracked games where it can, because you get the intros too. Sometimes those are better than the game! Each game links to all the other versions you have. If you'd rather pick things yourself, **Browse** lists what you have from that year.
 
 The library doesn't say when a game came out. If you have GameBase64 (there's more about that below), the app gets the year from there, and picks from thousands more games.
 

@@ -203,6 +203,7 @@ export component App inherits Window {
     callback stay();
     callback set-show-time(string);
     callback make-old(int);
+    callback browse-year(int);
     callback surprise();
     callback set-year(int);
     callback back();
@@ -411,6 +412,7 @@ export component App inherits Window {
                             spacing: 8px; alignment: start;
                             ComboBox { width: 96px; model: old-years; current-value <=> root.old-year-text; }
                             Btn { enabled: !busy && old-years.length > 0; text: busy ? "Making a disk…" : "Make me a disk"; clicked => { root.make-old(root.old-year-text.to-float()); } }
+                            Btn { strong: false; enabled: old-years.length > 0; text: "Browse"; clicked => { root.browse-year(root.old-year-text.to-float()); } }
                             Btn { strong: false; enabled: !busy && old-years.length > 0; text: "Surprise me"; clicked => { root.surprise(); } }
                         }
                         if old-summary != "": Plain { text: old-summary; }
