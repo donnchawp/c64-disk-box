@@ -1,5 +1,5 @@
 //! A searchable list of everything in the library. It can always be made again, so it has its own file.
-use crate::{intros, dates::title, discs::title_key, folders::{is_top, short, Copy}, model::{Entry, Kind, Release}, old::{Game, OfYear}, party::{competition, holds_parties, repair, series, spot}, store::version_number, titles::sources};
+use crate::{gamebase::TABLES, intros, dates::title, discs::title_key, folders::{is_top, short, Copy}, model::{Entry, Kind, Release}, old::{Game, OfYear}, party::{competition, holds_parties, repair, series, spot}, store::version_number, titles::sources};
 use anyhow::{Context, Result};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OpenFlags, OptionalExtension};
 use std::{collections::{HashMap, HashSet}, fs, path::Path, time::Duration};
@@ -21,6 +21,8 @@ pub enum Query {
     Text { text: String, kind: Option<Kind> },
     /// Everything by a group.
     Group { name: String, kind: Option<Kind> },
+    /// Everything by somebody who makes or publishes games.
+    Maker(String),
     /// Every version of a game.
     Versions(String),
     /// Every version of a game, however its title is spelt.
@@ -48,7 +50,10 @@ pub struct Item { pub release: Release, pub versions: usize, /** For finding the
 pub struct Competition { pub year: i32, pub name: String, pub entries: usize, pub kinds: Vec<Kind> }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Found { pub competitions: Vec<Competition>, /** Those with any competitions, newest first. */ pub years: Vec<i32>, pub groups: Vec<Group>, pub all_groups: usize, pub items: Vec<Item>, pub all_items: usize, /** Nothing much matched, so these are guesses. */ pub close: Vec<Item>, pub close_groups: Vec<Group> }
+pub struct Found { pub competitions: Vec<Competition>, /** Those with any competitions, newest first. */ pub years: Vec<i32>, pub groups: Vec<Group>, pub all_groups: usize, pub items: Vec<Item>, pub all_items: usize, /** Nothing much matched, so these are guesses. */ pub close: Vec<Item>, pub close_groups: Vec<Group>, /** Games found by who made or published them. */ pub made: Vec<Made> }
+/// A game, which of GameBase's it is, and why it was found. `files` are its own in a folder that others share.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made { pub item: Item, pub why: String, pub game: u32, pub files: Vec<String> }
 
 /// Simplifies a name for comparing. "+2D" survives, because it tells one crack from another.
 pub fn plain(name: &str) -> String {
@@ -99,6 +104,7 @@ impl Index {
             CREATE TABLE IF NOT EXISTS intros(collection TEXT, path TEXT, folder TEXT, grp TEXT, key TEXT, mark TEXT, PRIMARY KEY(collection, path)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS intros_by_key ON intros(key);
             CREATE INDEX IF NOT EXISTS intros_in ON intros(collection, folder);")?;
+        c.execute_batch(TABLES)?;
         if used { c.query_row("SELECT count(*) FROM sources", [], |_| Ok(()))?; return Ok(Index(c)) }
         c.execute_batch(&format!("BEGIN;
             CREATE TABLE IF NOT EXISTS sources(collection TEXT PRIMARY KEY, mark TEXT NOT NULL);
@@ -254,6 +260,7 @@ impl Index {
                 let (items, all_items) = self.items("r.rowid IN (SELECT release FROM credits WHERE plain = ?1)", vec![plain_or(name).into()], "0", *kind, usize::MAX, false)?;
                 Ok(Found { items, all_items, ..Default::default() })
             }
+            Query::Maker(name) => Ok(Found { made: self.made(self.made_by_name(name)?, &[])?, ..Default::default() }),
             Query::Year(year) => {
                 let years = self.0.prepare("SELECT DISTINCT year FROM competitions ORDER BY year DESC")?.query_map([], |r| r.get(0))?.flatten().collect::<Vec<i32>>();
                 let year = if *year == 0 { years.first().copied().unwrap_or(0) } else { *year };
@@ -323,8 +330,10 @@ impl Index {
         let rank = format!("CASE WHEN plain = ?1 THEN 0 WHEN substr(plain, 1, length(?1) + 1) = ?1 || ' ' THEN 1 WHEN substr(plain, 1, length(?1)) = ?1 THEN 2 WHEN {} THEN 3 ELSE 4 END", named.join(" AND "));
         let (items, all_items) = self.items(&wanted.join(" AND "), with, &rank, kind, MOST, true)?;
         let competitions = self.named(text, &words)?;
-        let mut found = Found { competitions, groups, all_groups, items, all_items, ..Default::default() };
-        if all_items + all_groups + found.competitions.len() == 0 && text.chars().count() >= 4 { self.guess(text, kind, &mut found)? }
+        // Until GameBase has been read there is nothing to find there.
+        let made = if kind.is_none_or(|k| k == Kind::Game) && text.chars().count() >= 3 { self.made_by(&words, MOST).and_then(|m| self.made(m, &items)).unwrap_or_default() } else { vec![] };
+        let mut found = Found { competitions, groups, all_groups, items, all_items, made, ..Default::default() };
+        if all_items + all_groups + found.competitions.len() + found.made.len() == 0 && text.chars().count() >= 4 { self.guess(text, kind, &mut found)? }
         Ok(found)
     }
 
@@ -386,7 +395,7 @@ impl Index {
     }
 
     /// Releases passing a test, best first, with versions of a game as one item if wanted.
-    fn items(&self, wanted: &str, mut with: Vec<Value>, rank: &str, kind: Option<Kind>, most: usize, folded: bool) -> Result<(Vec<Item>, usize)> {
+    pub(crate) fn items(&self, wanted: &str, mut with: Vec<Value>, rank: &str, kind: Option<Kind>, most: usize, folded: bool) -> Result<(Vec<Item>, usize)> {
         let mut only = String::new();
         if let Some(k) = kind { with.push((k as i64).into()); only = format!(" AND kind = ?{}", with.len()) }
         let by = if folded { "family" } else { "rowid" };
@@ -493,7 +502,7 @@ pub fn name_key(kind: Kind, name: &str, group: &str) -> String { format!("{}|{}|
 fn plain_or(name: &str) -> String { let p = plain(name); if p.is_empty() { name.to_lowercase() } else { p } }
 
 /// The same for every version of a game. Nothing else comes in versions.
-fn family(kind: Kind, name: &str) -> Option<String> { (kind == Kind::Game).then(|| format!("game {}", title_key(name))) }
+pub(crate) fn family(kind: Kind, name: &str) -> Option<String> { (kind == Kind::Game).then(|| format!("game {}", title_key(name))) }
 
 /// How many letters differ, if it is few enough to be a slip.
 fn near(text: &str, name: &str) -> Option<usize> {

@@ -19,14 +19,14 @@ impl Platform for NoScreen {
     fn duration_since_start(&self) -> Duration { self.1.elapsed() }
     fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> { Some(Box::new(Loop)) }
 }
-struct Stage(Rc<MinimalSoftwareWindow>);
+pub struct Stage(Rc<MinimalSoftwareWindow>);
 impl Stage {
     /// Runs the window until something is true.
-    fn until(&self, what: &str, ok: impl Fn() -> bool) {
+    pub fn until(&self, what: &str, ok: impl Fn() -> bool) {
         let started = Instant::now();
         while !ok() { assert!(started.elapsed() < Duration::from_secs(12), "never happened: {what}"); self.run(20) }
     }
-    fn run(&self, ms: u64) {
+    pub fn run(&self, ms: u64) {
         let (t, mut b) = (Instant::now(), vec![Rgb565Pixel(0); 1200 * 860]);
         while t.elapsed() < Duration::from_millis(ms) {
             while let Some(j) = { let j = JOBS.lock().unwrap().pop_front(); j } { j() }
@@ -37,7 +37,7 @@ impl Stage {
     }
 }
 /// Slint allows one window thread per program, so tests take turns on it.
-fn on_stage(scene: impl FnOnce(&Stage) + Send + 'static) {
+pub fn on_stage(scene: impl FnOnce(&Stage) + Send + 'static) {
     type Turn = (Scene, mpsc::Sender<bool>);
     static STAGE: LazyLock<Mutex<mpsc::Sender<Turn>>> = LazyLock::new(|| {
         let (send, get) = mpsc::channel::<Turn>();
@@ -60,7 +60,7 @@ fn on_stage(scene: impl FnOnce(&Stage) + Send + 'static) {
 
 /// Answers like CSDb, and remembers what it was asked.
 #[derive(Clone, Default)]
-struct Csdb { asked: Arc<Mutex<Vec<String>>>, slow: u64, no_picture: bool, assembly: &'static str }
+pub struct Csdb { asked: Arc<Mutex<Vec<String>>>, slow: u64, no_picture: bool, assembly: &'static str }
 impl Fetch for Csdb {
     fn assembly(&self, _: &str) -> Result<Vec<u8>> { Ok(self.assembly.into()) }
     fn get(&self, url: &str, _: &str) -> Result<Vec<u8>> {
@@ -79,9 +79,9 @@ impl Fetch for Csdb {
 fn year() -> String { crate::capture::day(SystemTime::now())[..4].into() }
 
 /// Assembly64 with thirty games, each with three disk images.
-struct World(tempfile::TempDir);
+pub struct World(tempfile::TempDir);
 impl World {
-    fn new() -> World {
+    pub fn new() -> World {
         let w = World(tempfile::tempdir().unwrap());
         for d in ["home/.assembly64/persistent", "home/.assembly64/tmp", "lib", "vice"] { fs::create_dir_all(w.at(d)).unwrap() }
         fs::write(w.at("home/.assembly64/persistent/artifacts.json"), r#"[{"name":"CSDB-games","absoluteInstallationPath":"Games"}]"#).unwrap();
@@ -105,17 +105,17 @@ impl World {
         s.put("settings", "vice", &w.at("vice")).unwrap();
         w
     }
-    fn at(&self, p: &str) -> PathBuf { self.0.path().join(p) }
+    pub fn at(&self, p: &str) -> PathBuf { self.0.path().join(p) }
     fn place(&self) -> Place { crate::place::find(&self.at("home")).unwrap() }
-    fn store(&self) -> Store { Store::open(&self.place().db()).unwrap() }
-    fn open(&self, c: Csdb) -> Rc<View> {
+    pub fn store(&self) -> Store { Store::open(&self.place().db()).unwrap() }
+    pub fn open(&self, c: Csdb) -> Rc<View> {
         let v = view::open(&self.at("home"), self.place(), c, Duration::ZERO).unwrap();
         v.window.show().unwrap();
         v
     }
     fn stored(&self) -> Vec<String> { self.store().get::<Disc>("disc", "5.1.2").map(|d| d.picks.into_iter().map(|p| p.key).collect()).unwrap_or_default() }
 }
-fn shown(v: &View) -> Vec<String> { v.window.get_picks().iter().map(|t| t.key.to_string()).collect() }
+pub fn shown(v: &View) -> Vec<String> { v.window.get_picks().iter().map(|t| t.key.to_string()).collect() }
 
 #[test]
 fn starring_after_going_back_keeps_the_disc_on_screen() {
@@ -330,7 +330,7 @@ fn with_demos() -> World {
     w.store().add(&crate::capture::Captured { version: "5.0.0".into(), collection: "CSDB-demos".into(), seen: "2025-01-01".into(), entries: known.into() }).unwrap();
     w
 }
-fn typed(v: &View, text: &str) { v.window.set_shelf_search(text.into()); v.window.invoke_search_shelf(text.into()) }
+pub fn typed(v: &View, text: &str) { v.window.set_shelf_search(text.into()); v.window.invoke_search_shelf(text.into()) }
 fn found(v: &View) -> Vec<String> { v.window.get_found_lines().iter().map(|l| [l.header, l.group, l.tile.name].concat()).collect() }
 
 #[test]

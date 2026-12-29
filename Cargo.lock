@@ -672,6 +672,7 @@ name = "c64-disk-box"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "dirs",
  "image",
  "objc2 0.6.5",

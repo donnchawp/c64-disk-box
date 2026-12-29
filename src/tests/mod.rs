@@ -3,6 +3,8 @@ mod csdb;
 mod dates;
 mod discs;
 mod folders;
+mod game_pages;
+pub mod gamebase;
 mod index;
 mod indexer;
 mod intros;

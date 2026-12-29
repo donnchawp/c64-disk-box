@@ -1,18 +1,19 @@
 //! The window: shows what the store knows and passes slow work to the worker.
-use crate::{assembly::{known_number, numbers}, capture::day, intros, csdb::{all_remembered, contact, known_event, linked, page, search_page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, index::{plain, Competition, Found, Group, Item, Query, MOST}, indexer::{self, Reader, Report, Search, Shared, Tell}, library::{self, Library}, model::*, note, party::{competition, Entrant}, place::{self, Place}, saves, shelf::{self, OldDisk, What}, sides::{is_disk, sides}, store::Store, titles::{self, named_by_csdb, place_of, Job, Titled}, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News, Party}};
+use crate::{assembly::{known_number, numbers}, capture::day, intros, csdb::{all_remembered, contact, known_event, linked, page, search_page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, index::{plain, Competition, Found, Group, Item, Made, Query, MOST}, indexer::{self, Reader, Report, Search, Shared, Tell}, library::{self, Library}, model::*, note, party::{competition, Entrant}, place::{self, Place}, saves, shelf::{self, OldDisk, What}, sides::{is_disk, sides}, store::Store, titles::{self, named_by_csdb, place_of, Job, Titled}, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News, Party}};
 use anyhow::{Context, Result};
 use slint::{ComponentHandle, Image, Model, ModelNotify, ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, rc::{Rc, Weak}, sync::{atomic::{AtomicU16, AtomicU64, Ordering}, mpsc::{channel, Sender}, Arc, PoisonError}, time::{Duration, Instant, SystemTime}};
 
 #[allow(clippy::all, dead_code)]
 mod ui { slint::include_modules!(); }
-pub use ui::{App as Window, Do, Page};
-use ui::{Disk, DiskBox, FileRow, KindRow, Line, Row, SetupRow, Tile, YearLink};
+pub use ui::{App as Window, Do, Line, Page, Scan};
+use ui::{Disk, DiskBox, FileRow, KindRow, Row, SetupRow, Tile, YearLink};
 
+mod game;
 mod show;
 
 /// Pictures kept in memory; the rest are read again when needed.
-const PICTURES: usize = 80;
+const PICTURES: usize = 300;
 /// How long before asking about the same release again.
 const ASK_AGAIN: Duration = Duration::from_secs(120);
 /// Marks a tile that opens a game's versions.
@@ -50,7 +51,7 @@ pub struct View {
     liked: RefCell<HashSet<String>>,
     starred: RefCell<HashSet<String>>,
     pictures: RefCell<HashMap<String, (Image, u64)>>,
-    clock: Cell<u64>,
+    opened: Instant,
     /// By key and CSDb's number, because there is more to ask once that turns up.
     asked: RefCell<HashMap<(String, Option<u32>), Instant>>,
     wanted: RefCell<Vec<Release>>,
@@ -105,6 +106,9 @@ pub struct View {
     watched: RefCell<Vec<Release>>,
     in_watched: Rc<Lines>,
     in_old: Rc<Lines>,
+    games: game::Games,
+    /// The versions on a game's page.
+    in_game: Rc<Lines>,
     /// Years that an old disk can be made from, newest first.
     old_years: RefCell<Vec<i32>>,
     /// The small ones are shown too.
@@ -123,7 +127,7 @@ pub struct View {
 }
 /// A page to go back to, and the disk or list of releases that was open there.
 #[derive(Clone)]
-struct Step { page: Page, heading: SharedString, what: Option<What>, list: Option<(Query, SharedString)> }
+struct Step { page: Page, heading: SharedString, what: Option<What>, list: Option<(Query, SharedString)>, game: Option<Rc<game::Open>> }
 
 /// Which group a row belongs to, and which of its cards it holds. A heading holds none.
 type Span = (usize, Option<(usize, usize)>);
@@ -166,7 +170,7 @@ impl Model for Rows {
     fn model_tracker(&self) -> &dyn ModelTracker { &self.notify }
 }
 
-enum Shown { Old(i32, OldDisk), Heading(String), Party(Competition), More(String), Group(Group), Item(Item) }
+enum Shown { Old(i32, OldDisk), Heading(String), Party(Competition), More(String), Group(Group), Item(Item), Made(Made), /** On a game's page, with what to call it. */ Version(Item, &'static str) }
 
 /// What a search found, one line each.
 struct Lines { page: Page, view: Weak<View>, lines: RefCell<Vec<Shown>>, notify: ModelNotify }
@@ -181,9 +185,9 @@ impl Lines {
 impl Model for Lines {
     type Data = Line;
     fn row_count(&self) -> usize { self.lines.borrow().len() }
-    fn row_data(&self, i: usize) -> Option<Line> {
+    fn row_data(&self, at: usize) -> Option<Line> {
         let (v, lines) = (self.view.upgrade()?, self.lines.borrow());
-        Some(match lines.get(i)? {
+        Some(match lines.get(at)? {
             Shown::Heading(h) => Line { header: h.into(), ..Default::default() },
             Shown::Party(c) => {
                 let what = What::Party { year: c.year, name: c.name.clone(), version: None };
@@ -197,11 +201,16 @@ impl Model for Lines {
             },
             Shown::More(t) => Line { more: t.into(), ..Default::default() },
             Shown::Group(g) => Line { group: g.name.as_str().into(), count: plural(g.releases, "release").into(), liked: v.liked.borrow().contains(&g.name), ..Default::default() },
-            Shown::Item(i) => {
-                let mut tile = v.tile(&Card { releases: vec![i.release.clone()], ..Default::default() }, self.page);
+            shown @ (Shown::Item(i) | Shown::Made(Made { item: i, .. }) | Shown::Version(i, _)) => {
+                let every = (i.versions > 1).then(|| format!("{FAMILY}{}", i.family));
+                let game = if let Shown::Made(m) = shown { Some(m.game) } else { None };
+                let mut tile = v.tile_for(&Card { releases: vec![i.release.clone()], ..Default::default() }, self.page, every.as_deref(), game);
+                let beside = if matches!(self.page, Page::Found | Page::Group) { v.beside(every.as_deref().unwrap_or(&i.release.key), game, &i.release, tile.has_image) } else { Line::default() };
                 // One version having no files says nothing about the others.
-                if i.versions > 1 { (tile.key, tile.versions, tile.empty, tile.group) = (format!("{FAMILY}{}", i.family).into(), i.versions as i32, false, "".into()) }
-                Line { kind: i.release.kind.label().into(), tile, ..Default::default() }
+                if let Some(key) = every { (tile.key, tile.versions, tile.empty, tile.group) = (key.into(), i.versions as i32, false, "".into()) }
+                if game.is_some() { tile.key = game::known_as("", game).into() }
+                let kind = match shown { Shown::Made(m) => m.why.as_str(), Shown::Version(_, says) => says, _ => i.release.kind.label() };
+                Line { kind: kind.into(), tile, ..beside }
             }
         })
     }
@@ -248,14 +257,14 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
         details: RefCell::new(all_remembered(&store)), numbers: RefCell::new(numbers(&store)),
         liked: RefCell::new(store.all::<bool>("liked").into_iter().map(|l| l.0).collect()),
         starred: RefCell::new(store.all::<Release>(shelf::RELEASES).into_iter().map(|l| l.0).collect()),
-        pictures: RefCell::default(), clock: Cell::default(), asked: RefCell::default(), wanted: RefCell::default(), picks: RefCell::default(),
+        pictures: RefCell::default(), opened: Instant::now(), asked: RefCell::default(), wanted: RefCell::default(), picks: RefCell::default(),
         in_box: Rows::new(Page::Box, me), in_party: Rows::new(Page::Tiles, me), versions: Rows::new(Page::Versions, me),
         filter: RefCell::new(Filter { recent: true, ..Default::default() }),
         running: RefCell::default(), port: Arc::default(), order: RefCell::default(), ordering: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), missing: RefCell::default(),
         search, reader, shared, in_found: Lines::new(Page::Found, me), in_group: Lines::new(Page::Group, me),
         looking: RefCell::default(), group: RefCell::default(), family: RefCell::default(), before: RefCell::default(), typed: Cell::default(), fresh: Cell::default(), fresh_group: Cell::default(), reading: Cell::default(),
         show: RefCell::default(), shows: Cell::default(), intros: Cell::default(), finding: Cell::default(), watched: RefCell::default(), in_watched: Lines::new(Page::Show, me),
-        dating: Cell::default(), in_old: Lines::new(Page::Old, me), old_years: RefCell::default(),
+        dating: Cell::default(), in_old: Lines::new(Page::Old, me), games: Default::default(), in_game: Lines::new(Page::Game, me), old_years: RefCell::default(),
         in_years: Lines::new(Page::Competitions, me), year: Cell::default(), of_year: RefCell::default(), newly: RefCell::default(), has_competitions: Cell::default(), unfolded: Cell::default(), all_matches: Cell::default(),
         titles, job: Cell::default(), titled: RefCell::default(), unsure: RefCell::default(), opening: Cell::default(), store,
     });
@@ -267,6 +276,7 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
     v.show_setups();
     v.draw_old();
     v.prepare_show_page();
+    v.prepare_games();
     v.show_shelf("");
     match v.newest() {
         Some(n) => v.show(n),
@@ -304,9 +314,10 @@ impl View {
         macro_rules! on { ($on:ident, |$v:ident $(, $a:ident)*| $body:expr) => { { let me = self.me.clone(); w.$on(move |$($a),*| if let Some($v) = me.upgrade() { $body }) } } }
         macro_rules! act { ($on:ident, |$v:ident $(, $a:ident)*| $body:expr) => { { let me = self.me.clone(); w.global::<Do>().$on(move |$($a),*| if let Some($v) = me.upgrade() { $body }) } } }
         act!(on_run, |v, key| v.click(&key));
-        act!(on_run_with, |v, key, setup| { let _ = vice::choose_for_release(&v.store, &key, &setup); v.run(&key, None) });
+        act!(on_run_with, |v, key, setup| { let _ = vice::choose_for_release(&v.store, &key, &setup); v.run(&key, v.game_file(&key)) });
         act!(on_visit, |v, key| {
-            let key = key.strip_prefix(VERSIONS).unwrap_or(&key);
+            let made = v.made_here(&key).map(|m| m.item.release.key);
+            let key = made.as_deref().unwrap_or(key.strip_prefix(VERSIONS).unwrap_or(&key));
             let id = v.known.borrow().get(key).and_then(|r| v.number(r));
             if let Some(id) = id { v.browse("release", id) }
         });
@@ -314,6 +325,21 @@ impl View {
         act!(on_like, |v, group| v.like(&group));
         on!(on_search_shelf, |v, t| { v.show_shelf(&t); v.look_for(&t) });
         act!(on_open_group, |v, name| v.open_group(&name));
+        act!(on_open_game, |v, key| v.open_game(&key));
+        act!(on_open_one, |v, key, id| v.open_one(&key, id));
+        act!(on_look, |v, key, i| v.look_at_cover(&key, i as usize));
+        on!(on_choose_gamebase, |v| v.choose(true, |v, p| v.use_gamebase(&p)));
+        on!(on_remove_gamebase, |v| v.remove_gamebase());
+        on!(on_run_game, |v| v.run_game());
+        on!(on_choose_game, |v, id| v.choose_game(id));
+        on!(on_not_this_game, |v| v.not_this_game());
+        on!(on_all_game_versions, |v| v.all_game_versions());
+        on!(on_open_paper, |v, i| v.open_paper(i));
+        on!(on_open_near, |v, id| v.open_near(id));
+        on!(on_find_maker, |v, name| v.find_maker(&name));
+        on!(on_look_at, |v, i| v.look_at(i as usize));
+        on!(on_step_look, |v, by| v.step_look(by));
+        on!(on_stop_looking, |v| v.window.set_looking(false));
         on!(on_set_found_kind, |v, k| { v.window.set_found_kind(k); let t = v.window.get_shelf_search(); v.look_for(&t) });
         on!(on_set_group_kind, |v, k| { v.window.set_group_kind(k); 
             let (year, name) = (match &*v.group.borrow() { Some(Query::From { year, .. }) => Some(*year), _ => None }, v.window.get_group_heading());
@@ -408,6 +434,7 @@ impl View {
         w.set_year_lines(self.in_years.clone().into());
         w.set_old_lines(self.in_old.clone().into());
         w.set_watched_lines(self.in_watched.clone().into());
+        w.set_game_lines(self.in_game.clone().into());
         w.set_email(contact(&self.store).unwrap_or_default().into());
     }
 
@@ -418,6 +445,8 @@ impl View {
         let me = self.me.clone();
         // Tiles ask as they are drawn; send those together.
         looks.start(TimerMode::Repeated, Duration::from_millis(250), move || if let Some(v) = me.upgrade() {
+            v.ask_about_games();
+            v.show_new_pictures();
             if v.typed.get().is_some_and(|t| t.elapsed() < TYPING) { return }
             let w = v.wanted.take();
             if !w.is_empty() { let _ = v.ask.send(Ask::Show(w)); }
@@ -560,6 +589,7 @@ impl View {
 
     /// Searches the library, or goes back to what was open before if there is nothing to search for.
     fn look_for(&self, text: &str) {
+        self.forget_page();
         let w = &self.window;
         if plain(text).is_empty() {
             *self.looking.borrow_mut() = None;
@@ -571,7 +601,7 @@ impl View {
                 // Something else is open in front, such as Settings or a competition that was found.
                 back.push(step);
                 let here = self.here();
-                while back.last().is_some_and(|b| b.page == here.page && b.what == here.what) { back.pop(); }
+                while back.last().is_some_and(|b| b.page == here.page && b.what == here.what && b.game.as_ref().map(Rc::as_ptr) == here.game.as_ref().map(Rc::as_ptr)) { back.pop(); }
                 *self.back.borrow_mut() = back;
                 w.set_can_go_back(!self.back.borrow().is_empty())
             }
@@ -593,12 +623,16 @@ impl View {
             // The page stays, but what it lists doesn't.
             self.back.borrow_mut().push(self.here())
         }
+        self.show_group_page(name);
+        self.look_at_group(name)
+    }
+    fn show_group_page(&self, name: &str) {
         self.window.set_group_kind(0);
+        self.window.set_group_only_games(false);
         self.window.set_group_heading(name.into());
         self.window.set_group_summary("".into());
         self.in_group.set(vec![]);
-        self.go(Page::Group);
-        self.look_at_group(name)
+        self.go(Page::Group)
     }
     fn look_at_group(&self, name: &str) {
         let q = Query::Group { name: name.into(), kind: Self::kind(self.window.get_group_kind()) };
@@ -612,9 +646,13 @@ impl View {
         match r {
             Report::Reading(now) => { self.reading.set(now); self.draw_year(); self.draw_old(); self.search_again() }
             Report::Intros { finding } => { self.finding.set(finding); self.ask_for(Query::Intros) }
+            Report::GameBase { reading, changed, note } => self.gamebase_read(reading, changed, note),
+            Report::Games(all) => self.games_matched(all),
+            Report::Page { of, page, choices, sure } => self.page_found(of, page, choices, sure),
             Report::Dating(on) => { self.dating.set(on); self.draw_old() }
             Report::Changed(moved) => {
                 self.adopt(moved);
+                self.look_at_games_again();
                 self.show_shelf_again();
                 self.ask_for(Query::Year(self.year.get()));
                 self.ask_for(Query::OldYears);
@@ -629,6 +667,12 @@ impl View {
                     self.show_found(f);
                     // Stay in place if only the library changed.
                     if self.fresh.take() { w.set_found_stamp(w.get_found_stamp() + 1) }
+                }
+                Query::Maker(_) if *self.group.borrow() == Some(q.clone()) => {
+                    self.remember(f.made.iter().map(|m| &m.item.release));
+                    w.set_group_summary(plural(f.made.len(), "game").into());
+                    self.in_group.set(f.made.into_iter().map(Shown::Made).collect());
+                    if self.fresh_group.take() { w.set_group_stamp(w.get_group_stamp() + 1) }
                 }
                 Query::Group { .. } | Query::From { .. } if *self.group.borrow() == Some(q.clone()) => {
                     self.remember(f.items.iter().map(|i| &i.release));
@@ -879,9 +923,11 @@ impl View {
         self.window.get_updating().then(|| "Assembly64 is updating, so the newest things may be missing.".into())
     }
 
-    fn show_found(&self, f: Found) {
-        self.remember(f.items.iter().chain(&f.close).map(|i| &i.release));
-        let nothing = f.items.is_empty() && f.groups.is_empty() && f.competitions.is_empty();
+    fn show_found(&self, mut f: Found) {
+        // It may have been removed while the library's drive was away.
+        if !self.uses_gamebase() { f.made.clear() }
+        self.remember(f.items.iter().chain(&f.close).chain(f.made.iter().map(|m| &m.item)).map(|i| &i.release));
+        let nothing = f.items.is_empty() && f.made.is_empty() && f.groups.is_empty() && f.competitions.is_empty();
         let mut says = vec![];
         if nothing { says.push("Nothing in your library has that name.".to_string()) }
         else if f.all_items > MOST { says.push(format!("The first {MOST} of {} items. Type more to narrow them down.", f.all_items)) }
@@ -893,6 +939,7 @@ impl View {
         if all > 0 { lines.push(Shown::Heading(format!("Competitions ({all})"))) }
         lines.extend(f.competitions.into_iter().take(some).map(Shown::Party));
         if all > some { lines.push(Shown::More(format!("Show all {all} competitions"))) }
+        let mut made = vec![];
         let mut add = |heading: String, groups: Vec<Group>, items: Vec<Item>| {
             if groups.is_empty() && items.is_empty() { return }
             lines.push(Shown::Heading(heading));
@@ -902,7 +949,10 @@ impl View {
         let some = f.groups.len();
         add(if f.all_groups > some { format!("Groups ({some} of {})", f.all_groups) } else { "Groups".into() }, f.groups, vec![]);
         add(format!("Items ({})", f.all_items), vec![], f.items);
+        if !f.made.is_empty() { made.push(Shown::Heading(if f.made.len() < MOST { format!("By maker or publisher ({})", f.made.len()) } else { format!("By maker or publisher (the first {MOST})") })) }
+        made.extend(f.made.into_iter().map(Shown::Made));
         add("Close matches".into(), f.close_groups, f.close);
+        lines.extend(made);
         self.in_found.set(lines)
     }
 
@@ -922,7 +972,9 @@ impl View {
     fn number(&self, r: &Release) -> Option<u32> { r.id.or_else(|| self.numbers.borrow().get(&r.key).copied()) }
     fn detail(&self, r: &Release) -> Option<Details> { self.details.borrow().get(&self.number(r)?).cloned() }
 
-    fn tile(&self, c: &Card, page: Page) -> Tile {
+    fn tile(&self, c: &Card, page: Page) -> Tile { self.tile_for(c, page, None, None) }
+    /// `every` is the key of a row that stands for all versions of a game, and `known` is which of GameBase's it is.
+    fn tile_for(&self, c: &Card, page: Page, every: Option<&str>, known: Option<u32>) -> Tile {
         let Some(r) = c.releases.first() else { return Tile::default() };
         let d = self.detail(r).unwrap_or_default();
         let many = c.releases.len() > 1;
@@ -931,6 +983,10 @@ impl View {
         let image = name.and_then(|n| self.picture(&n));
         // Pages stay alive behind the one on show, but only that one may ask. An empty folder may have been filled since.
         if self.window.get_page() == page && (image.is_none() || self.store.get::<bool>("empty", &r.key) != Some(false)) { self.want(r) }
+        let key = if many { format!("{VERSIONS}{}", r.key) } else { r.key.clone() };
+        // On a game's own page there is nothing more to say about its versions.
+        let game = if page == Page::Game { None } else { self.match_of(every.unwrap_or(&key), r, many || every.is_some(), known, self.window.get_page() == page) };
+        let image = image.or_else(|| self.far_picture(game.as_ref()?));
         let note = match (self.number(r), self.detail(r)) {
             _ if self.window.get_email().is_empty() => "",
             (Some(_), Some(d)) if d.image_url.is_none() => "No screenshot",
@@ -941,10 +997,10 @@ impl View {
         let lacks = if self.store.get::<bool>("only data", &r.key) == Some(true) { "Program missing" } else { "No files in Assembly64" };
         let year = if r.year > 0 { r.year.to_string() } else { String::new() };
         Tile {
-            key: if many { format!("{VERSIONS}{}", r.key) } else { r.key.clone() }.into(),
+            key: key.into(),
             name: r.name.as_str().into(), kind: r.kind.one().into(), group: r.group.as_str().into(),
             date: d.date.map(|d| shelf::pretty(&d)).unwrap_or(year).into(), reason: c.reason.as_str().into(),
-            others: c.others as i32, place: c.place as i32, is_new: c.new, ai: d.ai, empty: c.releases.iter().all(empty), lacks: lacks.into(), versions: c.releases.len() as i32, note: note.into(), on_csdb: self.number(r).is_some(),
+            others: c.others as i32, page: game.is_some(), place: c.place as i32, is_new: c.new, ai: d.ai, empty: c.releases.iter().all(empty), lacks: lacks.into(), versions: c.releases.len() as i32, note: note.into(), on_csdb: self.number(r).is_some(),
             starred: self.starred.borrow().contains(&r.key), liked: self.liked.borrow().contains(&r.group),
             has_image: image.is_some(), image: image.unwrap_or_default(),
         }
@@ -959,21 +1015,33 @@ impl View {
     }
 
     fn picture(&self, name: &str) -> Option<Image> {
-        let now = self.clock.get() + 1;
-        self.clock.set(now);
+        let now = self.now();
         let mut held = self.pictures.borrow_mut();
         if let Some(p) = held.get_mut(name) { p.1 = now; return Some(p.0.clone()) }
         let i = image::load_from_memory(&fs::read(self.place.borrow().pictures().join(name)).ok()?).ok()?.to_rgba8();
+        drop(held);
         let i = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(i.as_raw(), i.width(), i.height()));
-        if held.len() >= PICTURES { if let Some(old) = held.iter().min_by_key(|p| p.1 .1).map(|p| p.0.clone()) { held.remove(&old); } }
-        held.insert(name.into(), (i.clone(), now));
+        self.hold(name, i.clone(), now);
         Some(i)
+    }
+    /// For telling how long ago a picture was drawn.
+    fn now(&self) -> u64 { self.opened.elapsed().as_millis() as u64 }
+    /// Keeps a picture in memory, in place of the one not seen for longest.
+    fn hold(&self, name: &str, i: Image, now: u64) {
+        let mut held = self.pictures.borrow_mut();
+        // One drawn just now may still be on screen, and would only have to be read again.
+        while held.len() >= PICTURES && !held.contains_key(name) {
+            let Some(old) = held.iter().filter(|p| p.1 .1 + 2000 < now).min_by_key(|p| p.1 .1).map(|p| p.0.clone()) else { break };
+            held.remove(&old);
+        }
+        held.insert(name.into(), (i, now));
     }
 
     // Pages
 
-    fn here(&self) -> Step { Step { page: self.window.get_page(), heading: self.window.get_heading(), what: self.what.borrow().clone(), list: self.group.borrow().clone().filter(|_| self.window.get_page() == Page::Group).map(|q| (q, self.window.get_group_heading())) } }
+    fn here(&self) -> Step { Step { page: self.window.get_page(), heading: self.window.get_heading(), what: self.what.borrow().clone(), list: self.group.borrow().clone().filter(|_| self.window.get_page() == Page::Group).map(|q| (q, self.window.get_group_heading())), game: self.game_here() } }
     fn go(&self, page: Page) {
+        self.forget_page();
         let here = self.here();
         if here.page == page { return }
         self.back.borrow_mut().push(here);
@@ -984,6 +1052,12 @@ impl View {
         self.return_to(step)
     }
     fn return_to(&self, step: Step) {
+        self.forget_page();
+        // GameBase has been removed, and its pages with it.
+        if step.game.is_some() && !self.uses_gamebase() {
+            if !self.back.borrow().is_empty() { return self.go_back() }
+            if let Some(n) = self.newest() { return self.show(n) }
+        }
         let w = &self.window;
         w.set_can_go_back(!self.back.borrow().is_empty());
         if step.what != *self.what.borrow() {
@@ -998,12 +1072,14 @@ impl View {
             let kind = match &q { Query::Group { kind, .. } | Query::From { kind, .. } => *kind, _ => None };
             w.set_group_kind(kind.and_then(|k| Kind::ALL.iter().position(|a| *a == k)).map_or(0, |i| i as i32 + 1));
             w.set_group_heading(heading);
+            w.set_group_only_games(matches!(q, Query::Maker(_)));
             w.set_group_summary("".into());
             self.in_group.set(vec![]);
             *self.group.borrow_mut() = Some(q.clone());
             self.fresh_group.set(true);
             self.ask_for(q)
         }
+        if let Some(g) = step.game { self.show_game(g) }
         w.set_page(step.page);
         if matches!(step.page, Page::Competitions | Page::Old | Page::Show) { w.set_selected("".into()) }
         self.redraw(|_| true)
@@ -1011,7 +1087,7 @@ impl View {
     fn say_empty(&self, heading: &str, summary: &str) {
         self.window.set_heading(heading.into());
         self.window.set_summary(summary.into());
-        let empty = Step { page: Page::Empty, heading: heading.into(), what: None, list: None };
+        let empty = Step { page: Page::Empty, heading: heading.into(), what: None, list: None, game: None };
         if let Some(b) = self.before.borrow_mut().as_mut() { *b = (empty, vec![]) }
         else if !matches!(self.window.get_page(), Page::Settings | Page::Competitions | Page::Old | Page::Show) { self.window.set_page(Page::Empty) }
         else { *self.back.borrow_mut() = vec![empty] }
@@ -1046,6 +1122,7 @@ impl View {
         self.open_disc(what)
     }
     fn open_disc(&self, what: What) {
+        self.forget_page();
         let w = &self.window;
         let what = shelf::with_news(&self.store, what);
         *self.what.borrow_mut() = Some(what.clone());
@@ -1157,11 +1234,7 @@ impl View {
     fn open_box(&self) {
         let year = self.window.get_old_year();
         if year > 0 {
-            self.window.set_group_kind(0);
-            self.window.set_group_heading(format!("More from {year}").into());
-            self.window.set_group_summary("".into());
-            self.in_group.set(vec![]);
-            self.go(Page::Group);
+            self.show_group_page(&format!("More from {year}"));
             return self.look_at_year(year)
         }
         let Some(v) = self.version() else { return };
@@ -1186,17 +1259,20 @@ impl View {
     fn redraw(&self, about: impl Fn(&Release) -> bool) {
         if self.picks.borrow().iter().any(|c| c.releases.iter().any(&about)) { self.draw_picks() }
         for r in [&self.in_box, &self.in_party, &self.versions] { r.refresh(&about) }
-        for l in [&self.in_found, &self.in_group, &self.in_watched] { l.refresh(|s| matches!(s, Shown::Item(i) if about(&i.release))) }
+        for l in [&self.in_found, &self.in_group, &self.in_watched, &self.in_game] { l.refresh(|s| matches!(s, Shown::Item(i) | Shown::Made(Made { item: i, .. }) | Shown::Version(i, _) if about(&i.release))) }
         self.draw_show()
     }
 
     // Stars and hearts
 
     fn star(&self, key: &str) {
+        let made = self.made_here(key).map(|m| m.item.release.key);
+        let key = made.as_deref().unwrap_or(key);
         let Some(r) = self.known.borrow().get(key).cloned() else { return };
         let Ok(on) = shelf::star_release(&self.store, &r) else { return };
         for k in [key, r.key.as_str()] { if on { self.starred.borrow_mut().insert(k.into()); } else { self.starred.borrow_mut().remove(k); } }
         self.redraw(|r| r.key == key);
+        if self.window.get_page() == Page::Game { let mut g = self.window.get_game(); g.starred = self.starred.borrow().contains(g.key.as_str()); self.window.set_game(g) }
         self.show_shelf_again()
     }
     fn star_disc(&self) {
@@ -1229,12 +1305,19 @@ impl View {
     // Running things
 
     fn click(&self, key: &str) {
+        if self.run_made(key) { return }
+        if (key.starts_with(FAMILY) || key.starts_with(VERSIONS)) && self.has_page(key) { return self.open_game(key) }
+        self.list_versions(key)
+    }
+    /// Opens a list of versions, or runs what isn't one.
+    fn list_versions(&self, key: &str) {
+        if key.starts_with(FAMILY) || key.starts_with(VERSIONS) { self.forget_listed() }
         if let Some(f) = key.strip_prefix(FAMILY) {
             let q = Query::Versions(f.into());
             *self.family.borrow_mut() = Some(q.clone());
             return self.ask_for(q)
         }
-        let Some(first) = key.strip_prefix(VERSIONS) else { return self.run(key, None) };
+        let Some(first) = key.strip_prefix(VERSIONS) else { return self.run(key, self.game_file(key)) };
         let cards = self.in_box.groups.borrow().iter().flat_map(|g| &g.1).find(|c| c.releases[0].key == first).cloned();
         let Some(c) = cards else { return };
         self.window.set_versions_heading(format!("Versions of {}", c.releases[0].name).into());
