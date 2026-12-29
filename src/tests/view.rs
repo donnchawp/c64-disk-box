@@ -116,7 +116,7 @@ impl World {
         w
     }
     pub fn at(&self, p: &str) -> PathBuf { self.0.path().join(p) }
-    fn place(&self) -> Place { crate::place::find(&self.at("home")).unwrap() }
+    pub fn place(&self) -> Place { crate::place::find(&self.at("home")).unwrap() }
     pub fn store(&self) -> Store { Store::open(&self.place().db()).unwrap() }
     pub fn open(&self, c: Csdb) -> Rc<View> {
         let v = view::open(&self.at("home"), self.place(), c, Duration::ZERO).unwrap();

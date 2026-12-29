@@ -28,7 +28,7 @@ const SMALL: usize = 5;
 const TYPING: Duration = Duration::from_millis(700);
 
 #[derive(Clone, Default)]
-struct Card { releases: Vec<Release>, reason: String, place: u32, new: bool, /** Of the same game, if it is worth saying. */ others: usize }
+struct Card { releases: Vec<Release>, reason: String, place: u32, new: bool, /** Of the same game, if it is worth saying. */ others: usize, /** GameBase's number for it, and which files are it, if a disk remembers that. */ game: Option<u32>, files: Vec<String> }
 
 struct Running { release: Release, vice: Option<Vice>, files: Vec<PathBuf>, disks: Vec<PathBuf>, index: usize, memory: Vec<PathBuf>, started: Instant }
 
@@ -314,7 +314,11 @@ impl View {
         macro_rules! on { ($on:ident, |$v:ident $(, $a:ident)*| $body:expr) => { { let me = self.me.clone(); w.$on(move |$($a),*| if let Some($v) = me.upgrade() { $body }) } } }
         macro_rules! act { ($on:ident, |$v:ident $(, $a:ident)*| $body:expr) => { { let me = self.me.clone(); w.global::<Do>().$on(move |$($a),*| if let Some($v) = me.upgrade() { $body }) } } }
         act!(on_run, |v, key| v.click(&key));
-        act!(on_run_with, |v, key, setup| { let _ = vice::choose_for_release(&v.store, &key, &setup); v.run(&key, v.game_file(&key)) });
+        act!(on_run_with, |v, key, setup| {
+            let release = v.made_here(&key).map_or_else(|| key.to_string(), |m| m.item.release.key);
+            let _ = vice::choose_for_release(&v.store, &release, &setup);
+            if !v.run_made(&key) { v.run(&key, v.game_file(&key)) }
+        });
         act!(on_visit, |v, key| {
             let made = v.made_here(&key).map(|m| m.item.release.key);
             let key = made.as_deref().unwrap_or(key.strip_prefix(VERSIONS).unwrap_or(&key));
@@ -763,7 +767,7 @@ impl View {
     fn draw_old(&self) {
         let mut says: Vec<String> = self.still_reading().into_iter().collect();
         let music = self.library.borrow().as_ref().is_some_and(|l| ["HVSC-games", "HVSC-musicians"].iter().any(|c| l.folders.contains_key(*c)));
-        if !music { says.push("Install the HVSC collections in Assembly64 to find out which year games are from.".into()) }
+        if !music && !self.uses_gamebase() { says.push("Install the HVSC collections in Assembly64 to find out which year games are from.".into()) }
         if self.dating.get() { says.push("Finding out which year your games are from. Until that has finished, some will say their year isn't known.".into()) }
         self.window.set_old_summary(says.join(" ").into());
         self.in_old.set(shelf::old_disks(&self.store).into_iter().map(|(y, d)| Shown::Old(y, d)).collect())
@@ -789,7 +793,7 @@ impl View {
     }
     fn show_old(&self, year: i32, disc: Disc, releases: &[Release]) {
         self.remember(releases.iter());
-        *self.picks.borrow_mut() = disc.picks.iter().filter_map(|p| Some(Card { releases: vec![releases.iter().find(|r| r.key == p.key)?.clone()], reason: p.reason.clone(), others: p.versions, ..Default::default() })).collect();
+        *self.picks.borrow_mut() = disc.picks.iter().filter_map(|p| Some(Card { releases: vec![releases.iter().find(|r| r.key == p.key)?.clone()], reason: p.reason.clone(), others: p.versions, game: p.game, files: p.files.clone(), ..Default::default() })).collect();
         self.window.set_old_year(year);
         self.draw_picks()
     }
@@ -973,7 +977,11 @@ impl View {
     fn number(&self, r: &Release) -> Option<u32> { r.id.or_else(|| self.numbers.borrow().get(&r.key).copied()) }
     fn detail(&self, r: &Release) -> Option<Details> { self.details.borrow().get(&self.number(r)?).cloned() }
 
-    fn tile(&self, c: &Card, page: Page) -> Tile { self.tile_for(c, page, None, None) }
+    fn tile(&self, c: &Card, page: Page) -> Tile {
+        let mut t = self.tile_for(c, page, None, c.game);
+        if c.game.is_some() { t.key = game::known_as("", c.game).into() }
+        t
+    }
     /// `every` is the key of a row that stands for all versions of a game, and `known` is which of GameBase's it is.
     fn tile_for(&self, c: &Card, page: Page, every: Option<&str>, known: Option<u32>) -> Tile {
         let Some(r) = c.releases.first() else { return Tile::default() };

@@ -112,6 +112,18 @@ Once every dated game from a year has had its turn, they start again. Undated on
 
 The library doesn't say which cracks have an intro, or a good one. A random crack is also likelier to misbehave than a OneLoad64 version, which is still in the list.
 
+## With GameBase64
+
+Added on 29 December 2026, once the app could read GameBase64. If its folder is chosen, all three games come from there for every year it covers, which is up to 2023 in collection 19. For 1984 that is 4,069 games in the library, where the tunes gave 465.
+
+- GameBase's year is used even if a tune says something else. Of 3,971 games that both know, 614 were more than a year apart, and Aces High had come out as 2001 instead of 1984.
+- A game that GameBase doesn't list, or has no year for, still gets one from its tune.
+- Nothing is "Year unknown" in those years.
+- The well-known ones come from the top quarter by versions, but never more than 100, or a busy year would reach down to games with three versions.
+- Previews are left out, and the wildcard is never an educational program.
+- If several games share a title, nobody can say whose the cracks are. The disk uses GameBase's own copy and remembers which game and file it is.
+- Without GameBase, and for newer years, everything is as described above. Disks that were already made don't change.
+
 ## When things go wrong
 
 - **Still reading:** the page says so, and offers the years it can.

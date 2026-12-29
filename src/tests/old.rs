@@ -10,7 +10,7 @@ fn rated(id: u32, group: &str, stars: u8) -> Release { demo(id, group, &[("CSDB-
 fn version(game: &str, collection: &str, n: usize) -> Release {
     Release { key: format!("{game}|{collection}|{n}"), id: None, name: game.into(), group: format!("Crew {n}"), year: 0, kind: Kind::Game, entries: vec![Entry { version: String::new(), collection: collection.into(), path: n.to_string(), id: None, name: game.into(), group: String::new(), year: 0 }] }
 }
-fn game(name: &str, maker: &str, cracks: usize) -> Game { Game { title: name.into(), maker: maker.into(), versions: (0..cracks).map(|n| version(name, "CSDB-games", n)).collect() } }
+fn game(name: &str, maker: &str, cracks: usize) -> Game { Game { title: name.into(), maker: maker.into(), versions: (0..cracks).map(|n| version(name, "CSDB-games", n)).collect(), known: None } }
 /// Forty dated games, the first with the most versions, and ten without a year.
 fn year() -> OfYear {
     let mut demos = vec![rated(1, "Ash", 9), rated(2, "Bros", 8), demo(3, "Light", &[("CSDB-demos-onefile-year-top20", "1988/02. Demo 3")]), demo(4, "Agile", &[("CSDB-demos-year-top20", "1988/6. Demo 4")])];
@@ -18,7 +18,7 @@ fn year() -> OfYear {
     OfYear { demos, games: (0..40).map(|n| game(&format!("g{n}"), "Thalamus", 41 - n)).collect(), undated: (0..10).map(|n| game(&format!("u{n}"), "", 1)).collect() }
 }
 fn draw(all: &OfYear, seen: &HashSet<String>, empty: &[&str], seed: u64) -> (Disc, Vec<Release>) {
-    let made = choose(1988, all, seen, &mut |r| !empty.iter().any(|e| r.key.contains(e)), &mut Rng(seed));
+    let made = choose(1988, all, seen, &mut |id| (vec![version(&format!("k{id}"), "GAMEBase-games", 0)], vec![format!("{id}.d64")]), &mut |r| !empty.iter().any(|e| r.key.contains(e)), &mut Rng(seed));
     assert_eq!(made.0.picks.iter().map(|p| &p.key).collect::<Vec<_>>(), made.1.iter().map(|r| &r.key).collect::<Vec<_>>());
     made
 }
@@ -75,7 +75,7 @@ fn a_reason_is_only_given_if_it_is_true() {
 #[test]
 fn a_crack_is_chosen_before_a_version_without_an_intro() {
     let versions = vec![version("g", "OneLoad64", 0), version("g", "GAMEBase-games", 0), version("g", "CSDB-games", 1), version("g", "CSDB-games", 2), version("g", "CSDB-games", 3)];
-    let all = OfYear { games: vec![Game { title: "g".into(), maker: String::new(), versions }], ..Default::default() };
+    let all = OfYear { games: vec![Game { title: "g".into(), versions, ..Default::default() }], ..Default::default() };
     let ran = |empty: &[&str]| (0..50).map(|s| draw(&all, &none(), empty, s).1.remove(0).key).collect::<HashSet<_>>();
     let set = |k: &[&str]| k.iter().map(|k| k.to_string()).collect::<HashSet<_>>();
     assert_eq!(ran(&["CSDB-games|3"]), set(&["g|CSDB-games|1", "g|CSDB-games|2"]));
@@ -114,4 +114,22 @@ fn a_quiet_year_keeps_its_dated_games() {
         assert!(r[..2].iter().all(|g| g.name.starts_with('g')), "disk {seed}");
         seen = d.seen;
     }
+}
+
+#[test]
+fn an_educational_game_is_never_the_surprise() {
+    let known = |id: u32, count, educational| Game { title: format!("k{id}"), known: Some(Known { id, count, educational }), ..Default::default() };
+    // Only the first ten are popular enough for the other two.
+    let all = OfYear { games: (0..10).map(|n| known(n, 20, false)).chain((10..40).map(|n| known(n, 1, n > 11))).collect(), ..Default::default() };
+    for seed in 0..50 {
+        let (d, _) = draw(&all, &none(), &[], seed);
+        assert!(d.picks.len() == 3 && d.picks.iter().all(|p| p.game.unwrap() < 12), "{:?}", d.picks);
+        assert!(d.picks.iter().all(|p| p.files == [format!("{}.d64", p.game.unwrap())]));
+    }
+}
+
+#[test]
+fn a_busy_year_still_starts_with_games_that_many_have() {
+    let all = OfYear { games: (0..2000).map(|n| game(&format!("g{n}"), "", 1)).collect(), ..Default::default() };
+    for seed in 0..50 { for g in &draw(&all, &none(), &[], seed).1[..2] { assert!(g.name[1..].parse::<usize>().unwrap() < 100, "{}", g.name) } }
 }

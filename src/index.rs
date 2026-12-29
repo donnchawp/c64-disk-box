@@ -235,15 +235,21 @@ impl Index {
         let games = |all: Vec<(Release, String, String)>| {
             let mut out: Vec<Game> = vec![];
             for (r, title, maker) in all {
-                match out.last_mut().filter(|g| g.title == title) { Some(g) => g.versions.push(r), None => out.push(Game { title, maker, versions: vec![r] }) }
+                match out.last_mut().filter(|g| g.title == title) { Some(g) => g.versions.push(r), None => out.push(Game { title, maker, versions: vec![r], known: None }) }
             }
             out
         };
         let demos = releases(&format!("SELECT {RELEASE}, '', '' FROM releases r WHERE r.kind = ? AND r.year = ?"), &[&(Kind::Demo as i64), &year])?.into_iter().map(|d| d.0)
             // An entry that nobody has found the title of. If it has one, it is in another folder too.
             .filter(|r| r.id.is_some() || r.entries.iter().any(|e| !holds_parties(&e.collection))).collect();
-        let mut dated = games(releases(&format!("SELECT {RELEASE}, d.title, d.maker FROM dates d JOIN releases r ON r.family = d.family WHERE d.year = ? ORDER BY d.title"), &[&year])?);
-        dated.sort_by_key(|g| std::cmp::Reverse(g.versions.len()));
+        // GameBase knows better than the tunes, which can be from a remix.
+        let known = self.dated(year)?;
+        let mut dated = games(releases(&format!("SELECT {RELEASE}, d.title, d.maker FROM dates d JOIN releases r ON r.family = d.family WHERE d.year = ?1 AND (?2 OR d.title NOT IN (SELECT title FROM gb_games WHERE json_extract(about, '$.year') > 0)) ORDER BY d.title"), &[&year, &known.is_none()])?);
+        let sure = known.is_some();
+        dated.extend(known.into_iter().flatten());
+        dated.sort_by_key(|g| std::cmp::Reverse(g.known.as_ref().map_or(g.versions.len(), |k| k.count)));
+        // GameBase knows nearly every game's year, so none has to stand in.
+        if sure { return Ok(OfYear { demos, games: dated, undated: vec![] }) }
         // There are too many to read them all.
         let undated = games(releases(&format!("SELECT {RELEASE}, u.family, '' FROM (SELECT family FROM releases WHERE kind = ? GROUP BY family HAVING max(year) = 0 AND family NOT IN (SELECT family FROM dates) ORDER BY random() LIMIT 100) u JOIN releases r ON r.family = u.family ORDER BY u.family"), &[&(Kind::Game as i64)])?);
         Ok(OfYear { demos, games: dated, undated })
@@ -290,11 +296,14 @@ impl Index {
                 demos.sort_by_cached_key(|r| (std::cmp::Reverse(r.rating_hint()), plain(&r.name)));
                 let wanted = |k| kind.is_none_or(|w| w == k);
                 let mut demos = demos.into_iter().filter(|_| wanted(Kind::Demo)).map(|release| Item { release, versions: 1, family: String::new() }).collect::<Vec<_>>().into_iter();
-                let mut games = y.games.into_iter().filter(|_| wanted(Kind::Game)).filter_map(|g| {
-                    let release = g.versions.iter().min_by_key(|r| r.name.len())?.clone();
-                    Some(Item { family: format!("{SPELT}{}", release.name), versions: g.versions.len(), release })
-                }).collect::<Vec<_>>().into_iter();
+                let games: Vec<Game> = y.games.into_iter().filter(|_| wanted(Kind::Game)).collect();
                 let all_items = demos.len() + games.len();
+                // Only as many as are shown are looked up.
+                let mut games = games.into_iter().filter_map(|g| {
+                    let versions = match &g.known { Some(k) => self.to_run(k.id).ok()?.0, None => g.versions };
+                    let release = versions.iter().min_by_key(|r| r.name.len())?.clone();
+                    Some(Item { family: format!("{SPELT}{}", release.name), versions: versions.len(), release })
+                });
                 // They take turns, so neither is far down.
                 let items = std::iter::from_fn(|| match (games.next(), demos.next()) { (None, None) => None, (g, d) => Some(g.into_iter().chain(d)) }).flatten().take(MOST).collect();
                 Ok(Found { items, all_items, ..Default::default() })

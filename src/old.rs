@@ -4,7 +4,12 @@ use std::collections::HashSet;
 
 /// Every version of a game. One that nobody could date has no maker.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Game { pub title: String, pub maker: String, pub versions: Vec<Release> }
+pub struct Game { pub title: String, pub maker: String, pub versions: Vec<Release>, /** There are too many of these to look up all their versions, so there are none here. */ pub known: Option<Known> }
+/// A game that GameBase knows, and about how many versions of it there are.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Known { pub id: u32, pub count: usize, pub educational: bool }
+/// Looks up the versions of one of GameBase's games, and the names of the files that are it and not another game.
+pub type Versions<'a> = &'a mut dyn FnMut(u32) -> (Vec<Release>, Vec<String>);
 
 /// What there is to choose from. The games with the most versions come first, and only some of the undated ones are here.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -15,7 +20,7 @@ const VERSIONS: [&str; 3] = [GAMES, "GAMEBase-games", "OneLoad64"];
 const SLOTS: usize = 3;
 
 /// `seen` is what earlier disks from this year had. Also gives the releases that were picked.
-pub fn choose(year: i32, all: &OfYear, seen: &HashSet<String>, has_files: &mut dyn FnMut(&Release) -> bool, rng: &mut Rng) -> (Disc, Vec<Release>) {
+pub fn choose(year: i32, all: &OfYear, seen: &HashSet<String>, versions_of: Versions, has_files: &mut dyn FnMut(&Release) -> bool, rng: &mut Rng) -> (Disc, Vec<Release>) {
     let mut seen = seen.clone();
     let (mut picks, mut releases): (Vec<Pick>, Vec<Release>) = (vec![], vec![]);
 
@@ -30,27 +35,31 @@ pub fn choose(year: i32, all: &OfYear, seen: &HashSet<String>, has_files: &mut d
         let found = draw(&pools, |r| r.key.clone(), &had, &mut seen, rng, |r| releases.iter().any(|p: &Release| p.group == r.group), |r, _| has_files(r).then(|| (*r).clone()));
         let Some((key, r)) = found else { continue };
         had.push(key);
-        picks.push(Pick { key: r.key.clone(), reason: about(&r, year), versions: 1 });
+        picks.push(Pick { key: r.key.clone(), reason: about(&r, year), versions: 1, ..Default::default() });
         releases.push(r);
     }
 
-    let popular = &all.games[..all.games.len().min((all.games.len() / 4).max(10))];
+    // The best known, by how many versions there are.
+    let popular = &all.games[..all.games.len().min((all.games.len() / 4).clamp(10, 100))];
     let (popular, dated, undated): (Vec<&Game>, Vec<&Game>, Vec<&Game>) = (popular.iter().collect(), all.games.iter().collect(), all.undated.iter().collect());
     // Dated games start again when all have been seen. Undated ones only stand in for them if there are too few for one disk.
     let known = [vec![popular, dated.clone()], vec![undated.clone()]];
-    let surprise = if rng.below(2) == 0 { [vec![undated], vec![dated]] } else { [vec![dated], vec![undated]] };
+    let any: Vec<&Game> = dated.into_iter().filter(|g| !g.known.as_ref().is_some_and(|k| k.educational)).collect();
+    let surprise = if rng.below(2) == 0 { [vec![undated], vec![any]] } else { [vec![any], vec![undated]] };
     let mut had: Vec<String> = vec![];
     for choices in [&known, &known, &surprise] {
         let found = choices.iter().find_map(|pools| draw(pools, |g| format!("game {}", g.title), &had, &mut seen, rng, |_| false, |g, rng| {
-            let mut versions: Vec<&Release> = g.versions.iter().collect();
+            let (found, files) = g.known.as_ref().map(|k| versions_of(k.id)).unwrap_or_default();
+            let mut versions: Vec<&Release> = g.versions.iter().chain(&found).collect();
+            let count = versions.len();
             rng.shuffle(&mut versions);
             versions.sort_by_key(|r| VERSIONS.iter().position(|c| r.entries.iter().any(|e| e.collection == *c)).unwrap_or(VERSIONS.len()));
-            Some((versions.into_iter().find(|r| has_files(r))?.clone(), g.maker.clone(), g.versions.len(), all.games.iter().any(|d| d.title == g.title)))
+            Some((versions.into_iter().find(|r| has_files(r))?.clone(), g.maker.clone(), count, all.games.iter().any(|d| d.title == g.title), g.known.as_ref().map(|k| k.id), files))
         }));
-        let Some((key, (r, maker, versions, dated))) = found else { continue };
+        let Some((key, (r, maker, versions, dated, game, files))) = found else { continue };
         had.push(key);
         let reason = if dated { format!("{year} {maker}").trim_end().to_string() } else { "Year unknown".into() };
-        picks.push(Pick { key: r.key.clone(), reason, versions });
+        picks.push(Pick { key: r.key.clone(), reason, versions, game, files });
         releases.push(r);
     }
     (Disc { picks, seen }, releases)

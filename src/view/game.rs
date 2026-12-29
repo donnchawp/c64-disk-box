@@ -277,6 +277,12 @@ impl View {
     /// A result that was found by who made it.
     pub(super) fn made_here(&self, key: &str) -> Option<Made> {
         let id: u32 = key.strip_prefix(MADE)?.parse().ok()?;
+        // A disk has one version of it, whatever else there is.
+        if self.window.get_page() == Page::Mixed {
+            let picks = self.picks.borrow();
+            let c = picks.iter().find(|c| c.game == Some(id))?;
+            return Some(Made { item: Item { release: c.releases.first()?.clone(), versions: 1, family: String::new() }, why: String::new(), game: id, files: c.files.clone() })
+        }
         let list = match self.window.get_page() { Page::Found => &self.in_found, Page::Group => &self.in_group, _ => return None };
         let lines = list.lines.borrow();
         lines.iter().find_map(|s| match s { Shown::Made(m) if m.game == id => Some(m.clone()), _ => None })

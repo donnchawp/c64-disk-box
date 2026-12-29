@@ -249,3 +249,33 @@ fn a_makers_list_has_all_of_their_games_and_nobody_elses() {
     assert_eq!(made("Firebird"), [(1, vec!["ELITE-E.D64".to_string()]), (2, vec!["ELITE-D.D64".to_string()])]);
     assert_eq!(made("Bob Artist"), [(4, vec![])]);
 }
+
+#[test]
+fn gamebase_says_what_year_a_game_is_from_and_tunes_only_if_it_does_not_know() {
+    let g = |id, name, year, publisher| G { id, name, year, publisher, ..Default::default() };
+    let games = [g(1, "Aces, The", 1984, "Virgin"), g(2, "Blank", 9992, ""), g(3, "Soon", 1984, "(Preview)"), g(4, "Not Here", 1984, "Acme"), g(5, "Last", 2023, "Acme"), g(6, "Twins", 1984, "One"), g(7, "Twins", 1984, "Two"),
+        G { zip: r"t\TWINS1_00008_01.zip", ..g(8, "Pair", 1984, "One") }, G { zip: r"t\TWINS2_00009_01.zip", ..g(9, "Pair", 1984, "Two") }];
+    let crack = |n: &str, by: &str| format!("CSDB/{0}/{0}AAA - {0}ZZZ/{n}/{by}/{n}/a.d64", &n[..1]);
+    let mut files: Vec<String> = ["Aces", "Blank", "Soon", "Unlisted", "Undated", "Last", "Twins", "Pair"].iter().map(|n| crack(n, "Triad")).collect();
+    files.extend([crack("Aces", "Ikari"), "GB/P/PAAA - PZZZ/Pair/TWINS1.D64".into(), "GB/P/PAAA - PZZZ/Pair/TWINS2.D64".into()]);
+    let w = World::new(&games, &files.iter().map(|f| (f.as_str(), "x")).collect::<Vec<_>>());
+    let i = w.index();
+    for (n, y) in [("Aces", 2001), ("Blank", 1984), ("Unlisted", 1984), ("Last", 2024)] { i.set_year(n, y, "A tune").unwrap() }
+    let of = |year| { let y = i.of_year(year).unwrap(); let mut g: Vec<_> = y.games.into_iter().map(|g| (g.title, g.maker, g.known.map(|k| k.id))).collect(); g.sort(); (g, y.undated.len()) };
+    let s = |a: &str, b: &str, id| (a.to_string(), b.to_string(), id);
+    // Which of the twins a crack is can't be known, and there is no other copy of them.
+    assert_eq!(of(1984), (vec![s("aces", "Virgin", Some(1)), s("blank", "A tune", None), s("pair", "One", Some(8)), s("pair", "Two", Some(9)), s("unlisted", "A tune", None)], 0));
+    assert_eq!(of(2001).0, []);
+    // GameBase has nothing as new as this.
+    assert_eq!(of(2024).0, [s("last", "A tune", None)]);
+    assert_eq!(i.to_run(1).unwrap().0.len(), 2);
+    let (pair, own) = i.to_run(9).unwrap();
+    assert_eq!((pair.len(), own), (1, vec!["TWINS2.D64".to_string()]));
+    // The list of a year has them too.
+    let listed = i.look(&Query::From { year: 1984, kind: Some(Kind::Game) }).unwrap();
+    assert!(listed.items.iter().any(|x| x.release.name == "Aces" && x.versions == 2));
+    // Without GameBase there are only the tunes.
+    gamebase::refresh(&i, &w.library(), Some(&w.at("GB")), &|| false, &|| ()).unwrap();
+    gamebase::refresh(&i, &w.library(), None, &|| false, &|| ()).unwrap();
+    assert_eq!(of(2001).0, [s("aces", "A tune", None)]);
+}
