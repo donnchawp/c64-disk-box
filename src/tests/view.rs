@@ -1244,3 +1244,30 @@ fn a_disk_shows_which_of_its_releases_contain_ai() {
         v.close();
     })
 }
+
+#[test]
+fn a_list_says_what_contains_ai_on_the_picture_or_beside_the_buttons_without_one() {
+    on_stage(|s| {
+        let w = World::new();
+        let v = w.open(Csdb::default());
+        s.until("first disk", || !shown(&v).is_empty());
+        v.window.set_page(Page::Group);
+        s.run(500);
+        // How far across the window the label is.
+        let label = |has_image: bool| {
+            let drawn = |ai: bool| {
+                let mut line = view::Line { big: has_image, ..Default::default() };
+                (line.tile.name, line.tile.ai, line.tile.has_image) = ("Legacy".into(), ai, has_image);
+                v.window.set_group_lines(slint::ModelRc::new(slint::VecModel::from(vec![line])));
+                s.picture()
+            };
+            let (without, with) = (drawn(false), drawn(true));
+            let changed = || without.iter().zip(&with).enumerate().filter(|(_, (a, b))| a != b).map(|(at, _)| at % 1200);
+            (changed().min().expect("nothing says that it contains AI"), changed().max().unwrap())
+        };
+        let (from, to) = label(true);
+        assert!(from >= 252 && to < 412, "on the picture, not from {from} to {to}");
+        assert!(label(false).0 > 900, "beside the buttons");
+        v.close();
+    })
+}
