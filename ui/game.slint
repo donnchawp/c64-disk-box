@@ -1,0 +1,161 @@
+// The page about a game, from what GameBase64 says.
+import { ScrollView } from "std-widgets.slint";
+import { Line, Scan, Choice, ItemLine, C, Do, Btn, Mark, RunWith } from "parts.slint";
+
+export struct GameInfo {
+    key: string, name: string, publisher: string, about: string, notes: string, language: string, own: string, starred: bool,
+    // Asked for by title, so it could be wrong.
+    can-change: bool,
+    // GameBase's drive isn't connected.
+    unplugged: bool,
+    // Says how many versions there are, if they aren't all listed.
+    more: string,
+}
+export struct Near { id: int, name: string }
+export struct Maker { role: string, name: string }
+
+component Head2 inherits VerticalLayout { in property <string> text; padding-top: 14px; Text { text: root.text; font-size: 18px; font-weight: 700; color: C.ink; } }
+component Fact inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> value;
+    Text { width: 160px; text: root.name; color: C.quiet; font-size: 14px; }
+    Text { text: value; color: C.ink; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1; }
+}
+component Plain inherits Text { font-size: 14px; color: C.quiet; wrap: word-wrap; }
+
+// A name that searches for everything by the same people.
+component MakerName inherits Rectangle {
+    in property <string> name;
+    callback clicked;
+    preferred-width: t.preferred-width; max-width: t.preferred-width; min-width: 0px; height: t.preferred-height;
+    accessible-role: button; accessible-label: "Games by " + name; accessible-action-default => { root.clicked(); }
+    t := Text { x: 0; width: 100%; text: root.name; font-size: 14px; color: a.has-hover ? C.blue : C.ink; overflow: elide; }
+    if a.has-hover: Rectangle { x: 0; y: parent.height - 1px; height: 1px; background: C.blue; }
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Small inherits Rectangle {
+    in property <Scan> scan;
+    in property <length> tall;
+    in property <bool> sharp;
+    callback clicked;
+    accessible-role: button; accessible-label: "Look at " + (scan.label == "" ? "the screenshot" : scan.label); accessible-action-default => { root.clicked(); }
+    Rectangle {
+        x: 0; y: 0; height: tall; border-radius: 3px; clip: true; background: sharp ? #000 : a.has-hover ? #dcdbe4 : #e9e7ee;
+        Image { width: 100%; height: 100%; source: scan.image; image-fit: contain; image-rendering: sharp ? pixelated : smooth; }
+    }
+    if scan.label != "": Text { x: 0; y: tall + 4px; width: 100%; text: scan.label; font-size: 13px; color: C.quiet; overflow: elide; }
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Pictures in as many rows as they need.
+component Smalls inherits Rectangle {
+    in property <[Scan]> scans;
+    in property <length> wide;
+    in property <length> tall;
+    in property <length> each: tall + 12px;
+    in property <bool> sharp;
+    callback clicked(int);
+    property <int> across: max(1, floor((root.width + 12px) / (wide + 12px)));
+    height: ceil(scans.length / across) * each;
+    for s[i] in scans: Small { x: mod(i, across) * (wide + 12px); y: floor(i / across) * each; width: wide; height: each - 12px; tall: root.tall; sharp: root.sharp; scan: s; clicked => { root.clicked(i); } }
+}
+
+export component GameView inherits ScrollView {
+    in property <GameInfo> game;
+    in property <[Scan]> shots;
+    in property <[Scan]> extras;
+    in property <[string]> papers;
+    in property <[Maker]> makers;
+    in property <[Near]> near;
+    in property <[Line]> lines;
+    callback back(); callback run(); callback star(); callback change(); callback look(int); callback paper(int); callback find-maker(string); callback open-near(int); callback all-versions();
+    content-width: self.visible-width; content-height: v.preferred-height;
+    v := VerticalLayout {
+        padding: 32px; spacing: 12px; alignment: start;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout { alignment: center; Btn { strong: false; text: "Back"; clicked => { root.back(); } } }
+            Text { text: game.name; font-size: 30px; font-weight: 700; color: C.ink; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+            if game.can-change: VerticalLayout { alignment: center; Btn { strong: false; text: "Not this game?"; clicked => { root.change(); } } }
+            if game.key != "": VerticalLayout { alignment: center; Mark { shape: "★"; on: game.starred; lit: #c08a00; label: "Favourite " + game.name; tip: game.starred ? "Remove from favourites" : "Add to favourites"; clicked => { root.star(); } } }
+            if game.key != "": VerticalLayout { alignment: center; HorizontalLayout { spacing: 4px; Btn { text: "Run"; clicked => { root.run(); } } RunWith { key: game.key; } } }
+        }
+        HorizontalLayout {
+            alignment: start;
+            if game.publisher != "": MakerName { name: game.publisher; clicked => { root.find-maker(game.publisher); } }
+            Text { text: (game.publisher != "" && game.about != "" ? ", " : "") + game.about; color: C.quiet; font-size: 14px; }
+        }
+        if game.unplugged: Plain { text: "GameBase's drive isn't connected, so its pictures and documents can't be shown."; }
+        if shots.length > 0: Smalls { scans: shots; wide: 320px; tall: 200px; sharp: true; clicked(i) => { root.look(i); } }
+        if extras.length + papers.length > 0: Head2 { text: "Extras"; }
+        if extras.length > 0: Smalls { scans: extras; wide: 150px; tall: 150px; each: 188px; clicked(i) => { root.look(shots.length + i); } }
+        if papers.length > 0: Rectangle {
+            property <int> across: max(1, floor((self.width + 8px) / 208px));
+            height: ceil(papers.length / across) * 42px - 8px;
+            for p[i] in papers: Btn { x: mod(i, across) * 208px; y: floor(i / across) * 42px; width: 200px; strong: false; text: p + " ↗"; clicked => { root.paper(i); } }
+        }
+        if game.notes != "": Head2 { text: "Notes"; }
+        if game.notes != "": Text { text: game.notes; font-size: 14px; color: C.ink; wrap: word-wrap; }
+        if makers.length > 0 || game.language != "" || game.own != "": Head2 { text: "Details"; }
+        for m in makers: HorizontalLayout { alignment: start; Text { width: 160px; text: m.role; color: C.quiet; font-size: 14px; } MakerName { name: m.name; clicked => { root.find-maker(m.name); } } }
+        if game.language != "": Fact { name: "Language"; value: game.language; }
+        if game.own != "": Fact { name: "GameBase's version"; value: game.own; }
+        if near.length > 0: Head2 { text: "See also"; }
+        if near.length > 0: HorizontalLayout { spacing: 8px; alignment: start; for n in near: Btn { strong: false; text: n.name; clicked => { root.open-near(n.id); } } }
+        if lines.length > 0: Head2 { text: "Versions"; }
+        if lines.length > 0: VerticalLayout { for l in lines: ItemLine { height: 50px; line: l; } }
+        if game.more != "": HorizontalLayout { alignment: start; Btn { strong: false; text: game.more; clicked => { root.all-versions(); } } }
+    }
+}
+
+// Several games can have one name, so the person says which it is.
+export component WhichGame inherits ScrollView {
+    in property <string> name;
+    in property <[Choice]> choices;
+    callback back(); callback choose(int);
+    content-width: self.visible-width; content-height: v.preferred-height;
+    v := VerticalLayout {
+        padding: 32px; spacing: 10px; alignment: start;
+        HorizontalLayout { spacing: 12px; Btn { strong: false; text: "Back"; clicked => { root.back(); } } Text { text: "Which game is this?"; font-size: 30px; font-weight: 700; color: C.ink; vertical-alignment: center; horizontal-stretch: 1; } }
+        Plain { text: "GameBase has more than one game that could be " + name + "."; }
+        for c in choices: Rectangle {
+            height: 92px; border-radius: 5px; background: a.has-hover ? #e4e2ee : transparent;
+            accessible-role: button; accessible-label: c.name + ", " + c.about; accessible-action-default => { root.choose(c.id); }
+            HorizontalLayout {
+                padding: 6px; spacing: 14px;
+                Rectangle { width: 128px; background: #000; border-radius: 3px; clip: true; Image { width: 100%; height: 100%; source: c.image; image-fit: contain; image-rendering: pixelated; } }
+                VerticalLayout { alignment: center; horizontal-stretch: 1; Text { text: c.name; color: C.ink; font-size: 15px; font-weight: 700; overflow: elide; } Text { text: c.about; color: C.quiet; font-size: 13px; overflow: elide; } }
+            }
+            a := TouchArea { mouse-cursor: pointer; clicked => { root.choose(c.id); } }
+        }
+        HorizontalLayout { alignment: start; Btn { strong: false; text: "None of these"; clicked => { root.choose(0); } } }
+    }
+}
+
+// One picture, as large as fits.
+export component Large inherits Rectangle {
+    in property <Scan> scan;
+    in property <bool> several;
+    callback step(int); callback close();
+    background: #16131fee;
+    TouchArea { clicked => { root.close(); } }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.close(); return accept; }
+            if (e.text == Key.RightArrow) { root.step(1); return accept; }
+            if (e.text == Key.LeftArrow) { root.step(-1); return accept; }
+            reject
+        }
+    }
+    init => { keys.focus(); }
+    Image { x: 24px; y: 24px; width: parent.width - 48px; height: parent.height - 96px; source: scan.image; image-fit: contain; image-rendering: scan.label == "" ? pixelated : smooth; }
+    if !scan.ready: Text { text: "Loading…"; color: white; font-size: 16px; }
+    HorizontalLayout {
+        x: 24px; y: parent.height - 56px; width: parent.width - 48px; height: 34px; spacing: 8px;
+        Text { text: scan.label; color: white; font-size: 15px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        if several: Btn { text: "‹ Previous"; clicked => { root.step(-1); } }
+        if several: Btn { text: "Next ›"; clicked => { root.step(1); } }
+        Btn { text: "Close"; clicked => { root.close(); } }
+    }
+}
