@@ -192,10 +192,10 @@ impl<F: Fetch> Keeper<F> {
         let connected = |k: &Self| k.library.as_ref().is_some_and(|l| l.connected());
         const GONE: &str = "Connect the drive with your Assembly64 library to make a disk.";
         if !connected(self) { bail!(GONE) }
-        let all = Index::look_at(index).and_then(|i| i.of_year(year)).context("Your library is still being read. Try again when that has finished.")?;
+        let (index, all) = Index::look_at(index).and_then(|i| { let all = i.of_year(year)?; Ok((i, all)) }).context("Your library is still being read. Try again when that has finished.")?;
         let seen = self.store.get::<OldDisk>(OLD, &year.to_string()).map(|d| d.disc.seen).unwrap_or_default();
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-        let (disc, releases) = choose(year, &all, &seen, &mut |r| self.has_files(r), &mut Rng(now.as_nanos() as u64));
+        let (disc, releases) = choose(year, &all, &seen, &mut |id| index.to_run(id).unwrap_or_default(), &mut |r| self.has_files(r), &mut Rng(now.as_nanos() as u64));
         // If the drive went away meanwhile, everything looked empty.
         if !connected(self) { bail!(GONE) }
         if releases.is_empty() { bail!("There is nothing from {year} in your library that can be run.") }

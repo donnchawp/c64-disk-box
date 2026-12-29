@@ -391,3 +391,66 @@ fn a_page_that_is_late_does_not_replace_what_was_opened_since() {
         v.close();
     })
 }
+
+#[test]
+fn a_game_on_an_old_disk_runs_and_opens_as_itself_and_not_as_its_namesake() {
+    on_stage(|s| {
+        let w = with_games(true);
+        fs::write(w.at("home/.assembly64/persistent/artifacts.json"), r#"[{"name":"CSDB-games","absoluteInstallationPath":"Games"},{"name":"GAMEBase-games","absoluteInstallationPath":"GB64"},{"name":"CSDB-demos-year","absoluteInstallationPath":"Demos"}]"#).unwrap();
+        for year in [1985, 1987] { for n in 0..3 { super::touch(&w.at("lib/Demos"), &format!("{year}/Crew {n}/Demo {year} {n}/a.d64")) } }
+        let v = started(s, &w);
+        s.until("GameBase", || crate::index::Index::look_at(&w.place().index()).is_ok_and(|i| i.of_year(1987).is_ok_and(|y| !y.games.is_empty() && y.demos.len() == 3)));
+        for (year, file, by) in [(1985, "kungfu1.d64", "Game 2000"), (1987, "kungfu2.t64", "Special")] {
+            v.window.invoke_open_old();
+            // GameBase knows the years, so nobody has to install HVSC for them.
+            s.until("no advice", || v.window.get_old_summary().is_empty());
+            v.window.invoke_make_old(year);
+            let pick = || v.window.get_picks().iter().find(|p| p.name == "Kung Fu" && p.page);
+            s.until("a disk", || v.window.get_page() == Page::Mixed && v.window.get_old_year() == year && pick().is_some());
+            let key = pick().unwrap().key;
+            assert_eq!(pick().unwrap().reason, format!("{year} {by}"));
+            v.window.global::<Do>().invoke_run(key.clone());
+            assert_eq!(running(&v), file);
+            v.window.global::<Do>().invoke_run_with(key.clone(), "".into());
+            assert_eq!(running(&v), file);
+            v.window.invoke_close_vice();
+            v.window.global::<Do>().invoke_star(key.clone());
+            assert!(pick().unwrap().starred);
+            v.window.global::<Do>().invoke_star(key.clone());
+            open(s, &v, &key);
+            assert_eq!(v.window.get_game().publisher, by);
+            v.window.invoke_run_game();
+            assert_eq!(running(&v), file);
+            v.window.invoke_close_vice();
+            v.window.invoke_back();
+        }
+        v.close();
+    })
+}
+
+#[test]
+fn two_games_with_one_title_from_one_year_are_both_in_its_list_and_run_as_themselves() {
+    on_stage(|s| {
+        let w = with_games(true);
+        rusqlite::Connection::open(w.at("GB/GBC.sqlitedb")).unwrap().execute_batch("UPDATE Years SET Year = 1985 WHERE YE_Id IN (20, 21)").unwrap();
+        fs::write(w.at("home/.assembly64/persistent/artifacts.json"), r#"[{"name":"CSDB-games","absoluteInstallationPath":"Games"},{"name":"GAMEBase-games","absoluteInstallationPath":"GB64"},{"name":"CSDB-demos-year","absoluteInstallationPath":"Demos"}]"#).unwrap();
+        for n in 0..3 { super::touch(&w.at("lib/Demos"), &format!("1985/Crew {n}/Demo {n}/a.d64")) }
+        let v = started(s, &w);
+        s.until("GameBase", || crate::index::Index::look_at(&w.place().index()).is_ok_and(|i| i.of_year(1985).is_ok_and(|y| !y.games.is_empty() && y.demos.len() == 3)));
+        v.window.invoke_open_old();
+        v.window.invoke_make_old(1985);
+        s.until("a disk", || v.window.get_page() == Page::Mixed && v.window.get_old_year() == 1985);
+        v.window.invoke_open_box_page();
+        let twins = || v.window.get_group_lines().iter().filter(|l| l.tile.name == "Kung Fu").map(|l| l.tile.key).collect::<Vec<_>>();
+        s.until("both", || twins().len() == 2);
+        let mut ran = vec![];
+        for key in twins() {
+            v.window.global::<Do>().invoke_run(key);
+            ran.push(running(&v));
+            v.window.invoke_close_vice();
+        }
+        ran.sort();
+        assert_eq!(ran, ["kungfu1.d64", "kungfu2.t64"]);
+        v.close();
+    })
+}

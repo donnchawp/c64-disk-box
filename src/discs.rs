@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, HashSet}, sync::LazyLock};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Pick { pub key: String, pub reason: String, /** Of the same game, on an old disk. */ #[serde(default)] pub versions: usize }
+pub struct Pick { pub key: String, pub reason: String, /** Of the same game, on an old disk. */ #[serde(default)] pub versions: usize, /** GameBase's number for it, and which of the release's files it is, if that is known. */ #[serde(default)] pub game: Option<u32>, #[serde(default)] pub files: Vec<String> }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Disc {

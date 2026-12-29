@@ -20,6 +20,8 @@ pub struct Copy {
     pub files: Vec<String>,
 }
 
+pub const ONELOAD: &str = "OneLoad64";
+
 /// What each level of folders holds.
 #[derive(Clone, Copy, PartialEq)]
 enum Level { Title, Group, Year, Party, Compo, Entry, Letter, Range, Other }
@@ -35,7 +37,7 @@ fn levels(collection: &str) -> Option<&'static [Level]> {
         "CSDB-demos-rating-year-group" => &[Other, Year, Group, Title],
         "CSDB-demos-top500" => &[Other, Title],
         "Blast-from-the-past" => &[Title],
-        "OneLoad64" => &[Other, Letter, Title],
+        ONELOAD => &[Other, Letter, Title],
         c if c.ends_with("-year-party-group") => &[Year, Party, Compo, Entry],
         c if c.contains("-year-top") => &[Year, Title],
         c if c.contains("-top") => &[Title],
@@ -99,7 +101,11 @@ impl Reader<'_> {
         let (dirs, files) = self.list(at)?;
         // Updates put a game's files straight into its group's folder.
         if !files.is_empty() && at.len() + 1 == levels.len() && levels[..at.len()].contains(&Title) { self.add(&levels[..at.len()], at) }
-        for d in dirs { at.push(d); self.level(levels, at)?; at.pop(); }
+        for d in dirs {
+            // What goes on a cartridge's chips. VICE can't run that, and the same games are in the folders beside it.
+            if self.collection == ONELOAD && at.is_empty() && d == "bin" { continue }
+            at.push(d); self.level(levels, at)?; at.pop();
+        }
         Ok(())
     }
 

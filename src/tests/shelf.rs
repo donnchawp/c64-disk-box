@@ -86,7 +86,7 @@ fn competition_stars_from_older_versions_are_kept() {
 /// Saves a disk of one demo from 1988.
 fn old_disk(s: &Store, made: u64, name: &str) -> Release {
     let r = Release { key: format!("0|{name}|light"), id: None, name: name.into(), group: "Light".into(), year: 1988, kind: Kind::Demo, entries: vec![] };
-    let disc = Disc { picks: vec![Pick { key: r.key.clone(), reason: "Wildcard".into(), versions: 1 }], seen: [r.key.clone(), "game commando".into()].into() };
+    let disc = Disc { picks: vec![Pick { key: r.key.clone(), reason: "Wildcard".into(), versions: 1, ..Default::default() }], seen: [r.key.clone(), "game commando".into()].into() };
     s.put(OLD, "1988", &OldDisk { made, disc, releases: vec![r.clone()] }).unwrap();
     r
 }

@@ -34,6 +34,13 @@ impl Stage {
     pub fn run(&self, ms: u64) { self.go(ms, true) }
     /// Runs it while whatever its threads have to say is late.
     fn run_unanswered(&self, ms: u64) { self.go(ms, false) }
+    /// What the window looks like now.
+    fn picture(&self) -> Vec<u16> {
+        let mut b = vec![Rgb565Pixel(0); 1200 * 860];
+        self.0.request_redraw();
+        self.0.draw_if_needed(|r| { r.render(&mut b, 1200); });
+        b.into_iter().map(|p| p.0).collect()
+    }
     fn go(&self, ms: u64, answered: bool) {
         let (t, mut b) = (Instant::now(), vec![Rgb565Pixel(0); 1200 * 860]);
         while t.elapsed() < Duration::from_millis(ms) {
@@ -123,7 +130,7 @@ impl World {
     pub fn at(&self, p: &str) -> PathBuf { self.0.path().join(p) }
     /// See stand_in.rs.
     fn vice_does(&self, what: &str) { fs::write(self.at("vice/x64sc.does"), what).unwrap() }
-    fn place(&self) -> Place { crate::place::find(&self.at("home")).unwrap() }
+    pub fn place(&self) -> Place { crate::place::find(&self.at("home")).unwrap() }
     pub fn store(&self) -> Store { Store::open(&self.place().db()).unwrap() }
     pub fn open(&self, c: Csdb) -> Rc<View> {
         let v = view::open(&self.at("home"), self.place(), c, Duration::ZERO).unwrap();
@@ -1221,6 +1228,26 @@ fn next_waits_for_a_vice_that_is_still_starting() {
         v.window.invoke_next_intro();
         s.until("the next", || watched(&v).len() == 2);
         assert!(v.window.get_showing());
+        v.close();
+    })
+}
+
+#[test]
+fn a_disk_shows_which_of_its_releases_contain_ai() {
+    on_stage(|s| {
+        let w = World::new();
+        set_contact(&w.store(), "me@example.org").unwrap();
+        let v = w.open(Csdb::default());
+        s.until("first disk, with its pictures", || !shown(&v).is_empty() && v.window.get_picks().iter().all(|t| t.has_image));
+        // Until nothing else draws it again.
+        s.run(500);
+        let drawn = |ai: bool| {
+            v.window.set_picks(slint::ModelRc::new(slint::VecModel::from(v.window.get_picks().iter().map(|mut t| { t.ai = ai; t }).collect::<Vec<_>>())));
+            s.picture()
+        };
+        let without = drawn(false);
+        assert!(without == drawn(false), "it looks the same each time");
+        assert!(without != drawn(true), "nothing says that they contain AI");
         v.close();
     })
 }

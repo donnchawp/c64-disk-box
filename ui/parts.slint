@@ -204,6 +204,7 @@ export component Screen inherits Rectangle {
         background: #211d30b0;
         Text { text: tile.versions > 1 ? tile.versions + " versions" : "Run in VICE"; color: white; font-size: 16px; font-weight: 700; }
     }
+    if tile.ai: Tag { x: parent.width - self.width - 6px; y: parent.height - self.height - 6px; text: "AI"; paper: #d8d4e6; }
     if tile.kind != "" || tile.versions > 1: Tag { x: 6px; y: parent.height - self.height - 6px; text: tile.kind + (tile.versions > 1 ? (tile.kind != "" ? ", " : "") + tile.versions + " versions" : ""); paper: #dfe3f5; }
 }
 
@@ -212,7 +213,6 @@ export component TileView inherits Rectangle {
     width: 192px; height: 194px;
     Screen { x: 0; y: 0; width: 192px; height: 136px; tile: root.tile; }
     if tile.is-new: Tag { x: 6px; y: 6px; text: "New"; }
-    if tile.ai: Tag { x: 192px - self.width - 6px; y: 110px; text: "AI"; paper: #d8d4e6; }
     Title { x: 0; y: 142px; width: tile.on-csdb ? 138px : 164px; height: self.preferred-height; tile: root.tile; text: (tile.place > 0 ? tile.place + ". " : "") + tile.name; }
     if tile.versions <= 1: Mark { x: 168px; y: 139px; shape: "★"; on: tile.starred; lit: #c08a00; label: "Favourite " + tile.name; tip: tile.starred ? "Remove from favourites" : "Add to favourites"; clicked => { Do.star(tile.key); } }
     if tile.on-csdb: Mark { x: 143px; y: 139px; shape: "↗"; unlit: C.blue; label: "Open " + tile.name + " on CSDb"; tip: "Open on CSDb"; clicked => { Do.visit(tile.key); } }
