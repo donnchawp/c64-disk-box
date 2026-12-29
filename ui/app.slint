@@ -133,6 +133,7 @@ export component App inherits Window {
     in property <string> library-place;
     in property <string> vice-place;
     in property <string> our-place;
+    in property <bool> slow-drawing;
     in property <bool> moving;
     in property <string> missing;
     callback hide-missing();
@@ -516,6 +517,9 @@ export component App inherits Window {
                         Plain { text: "If you have the GameBase64 collection, choose the folder with its .sqlitedb file in it. Click the name of a game to see its screenshots, covers, adverts, manual and notes. This app never changes that folder."; }
                         HorizontalLayout { spacing: 12px; Text { width: 100px; text: "Folder"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: gamebase-place; horizontal-stretch: 1; vertical-alignment: center; } if gamebase-used: Btn { strong: false; text: "Remove"; clicked => { root.remove-gamebase(); } } Btn { strong: false; text: gamebase-used ? "Change…" : "Choose folder…"; clicked => { root.choose-gamebase(); } } }
                         if gamebase-note != "": Plain { text: gamebase-note; }
+                        if slow-drawing: Rectangle { height: 6px; }
+                        if slow-drawing: Head2 { text: "Drawing"; }
+                        if slow-drawing: Plain { text: "This app is drawn without OpenGL, because that didn't work on this computer or was turned off. Everything works, but scrolling may be less smooth. Newer drivers for your graphics card may help."; }
                         Rectangle { height: 6px; }
                         Head2 { text: "About"; }
                         Plain { text: "Everything in your library comes from Assembly64, which is free. If you enjoy it, please support the people who make it."; }

@@ -4,6 +4,7 @@ pub mod capture;
 pub mod csdb;
 pub mod dates;
 pub mod discs;
+pub mod drawing;
 pub mod folders;
 pub mod gamebase;
 pub mod index;

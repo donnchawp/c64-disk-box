@@ -250,6 +250,8 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
     let index = Reader { db: file, library: library.clone(), file: place.index(), shared: shared.clone() };
     let (titles, jobs) = channel();
     let window = Window::new()?;
+    // Slint can't call back while the processor draws, and that's the only sign it gives.
+    window.set_slow_drawing(window.window().set_rendering_notifier(|_, _| {}).is_err());
     let number_opened = OPENED.fetch_add(1, Ordering::SeqCst);
     let v = Rc::new_cyclic(|me| View {
         number_opened, window, me: me.clone(), home: home.into(), place: RefCell::new(place), library: RefCell::new(library), vice: RefCell::new(bin), ask,
