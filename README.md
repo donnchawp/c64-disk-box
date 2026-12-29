@@ -43,6 +43,8 @@ Some demos come with a `.reu` file, which is what goes in a memory expansion. VI
 
 **Settings** has your VICE setups, and you can choose which one runs demos, games and so on. You can add your own with a config file, a cartridge, or both. Tapes have their own setting. I use a DolphinDOS ROM and it can't load tapes, so I needed a separate setup for them. The app never changes your saved VICE settings.
 
+If a setup doesn't have a config file it uses the app's own default settings. VICE might warn you that they're from a different version. Save the settings in VICE and it'll stop, until the next time you update it.
+
 Open the app after Assembly64 updates, before you restart Assembly64. It clears its update lists when it starts. If you forget, the app works out what it can from the library.
 
 ## Disks from any year
@@ -98,7 +100,7 @@ Everything is in `~/Documents/C64 Disk Box`:
 - `Data` has your boxes, stars, setups and settings, and that includes your e-mail address. The search index, `library.db`, is in there too. It's about 300MB for a full library.
 - `Pictures` has the screenshots from CSDb.
 - `Saves` has any disks that a game saved to.
-- `VICE` has working files for the VICE that's running.
+- `VICE` has working files for the VICE that's running, and the default settings in `standard.ini`. Delete that one if you want to start again with a standard C64.
 
 You can move it all to another folder in **Settings → Your disks**. The only thing kept anywhere else is a note of where that folder is, in `~/.config/c64-disk-box/location`. To back it up, quit the app and copy the folder.
 
