@@ -313,8 +313,6 @@ impl Index {
                 });
                 // They take turns, so neither is far down.
                 let (items, which): (Vec<Item>, Vec<Option<Made>>) = std::iter::from_fn(|| match (games.next(), demos.next()) { (None, None) => None, (g, d) => Some(g.into_iter().chain(d.map(|d| (d, None)))) }).flatten().take(*most).unzip();
-                // Some only turn out to have nothing to run once they are looked up.
-                let all_items = if items.len() < *most { items.len() } else { all_items };
                 let apart = which.into_iter().enumerate().filter_map(|(n, m)| Some((n, m?))).collect();
                 Ok(Found { items, all_items, apart, ..Default::default() })
             }

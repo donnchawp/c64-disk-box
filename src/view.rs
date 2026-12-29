@@ -522,7 +522,7 @@ impl View {
                     // Change the disc without leaving the page being used.
                     if let What::Mixed(version) = &here { self.fill_mixed(version, self.store.get("disc", version).unwrap_or_default()) }
                     self.window.set_disc_starred(shelf::starred(&self.store, &here));
-                } else if open || first {
+                } else if open || (first && !self.reading_a_list()) {
                     let (searching, back, looking) = (self.before.borrow().is_some(), self.back.borrow().clone(), self.looking.borrow().clone());
                     self.show(here);
                     if searching {
@@ -815,7 +815,7 @@ impl View {
         let q = Query::From { year, kind: Self::kind(self.window.get_group_kind()), most };
         *self.group.borrow_mut() = Some(q.clone());
         // A longer list stays where it is.
-        self.fresh_group.set(most == MOST);
+        if most == MOST { self.fresh_group.set(true) }
         self.ask_for(q)
     }
     fn show_all_of_year(&self) {
@@ -1112,7 +1112,10 @@ impl View {
         if matches!(step.page, Page::Competitions | Page::Old | Page::Show) { w.set_selected("".into()) }
         self.redraw(|_| true)
     }
+    /// Whether the page was opened from a list, so Back has to go on working. News can wait until they leave it.
+    fn reading_a_list(&self) -> bool { self.before.borrow().is_none() && matches!(self.window.get_page(), Page::Group | Page::Game | Page::Versions) }
     fn say_empty(&self, heading: &str, summary: &str) {
+        if self.reading_a_list() { return }
         self.window.set_heading(heading.into());
         self.window.set_summary(summary.into());
         let empty = Step { page: Page::Empty, heading: heading.into(), what: None, list: None, game: None };

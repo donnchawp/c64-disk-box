@@ -286,7 +286,9 @@ fn a_year_only_counts_games_that_it_can_list() {
     // The folder with the first one's name has only the third in it.
     let w = World::new(&[g(1, "Danger! Two"), g(2, "Aces"), G { year: 1985, zip: r"d\OTHER_00003_01.zip", ..g(3, "Danger Tow") }], &[("GB/D/DAAA - DZZZ/Danger Two/OTHER.D64", "x"), ("CSDB/A/AAAA - AZZZ/Aces/Triad/Aces/a.d64", "x")]);
     let i = w.index();
-    let listed = i.look(&Query::From { year: 1992, kind: Some(Kind::Game), most: 200 }).unwrap();
-    assert_eq!(i.of_year(1992).unwrap().games.len(), 2, "one that can't be listed");
-    assert_eq!((listed.items.len(), listed.all_items), (1, 1));
+    // However few are shown.
+    for most in [1, 200] {
+        let listed = i.look(&Query::From { year: 1992, kind: Some(Kind::Game), most }).unwrap();
+        assert_eq!((listed.items.len(), listed.all_items), (1, 1));
+    }
 }

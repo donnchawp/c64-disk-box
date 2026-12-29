@@ -940,6 +940,36 @@ fn a_year_can_be_browsed_without_making_a_disk() {
 }
 
 #[test]
+fn the_first_disk_arriving_does_not_take_anyone_off_a_year() {
+    on_stage(|s| {
+        let w = with_old_things();
+        let v = w.open(Csdb::default());
+        v.window.invoke_open_old();
+        v.window.invoke_browse_year(1988);
+        s.until("the first disk", || v.window.get_boxes().iter().any(|b| b.name == "What's new"));
+        s.run(100);
+        assert_eq!(v.window.get_page(), Page::Group);
+        v.window.invoke_back();
+        assert_eq!(v.window.get_page(), Page::Old);
+    })
+}
+
+#[test]
+fn having_no_disks_yet_does_not_take_anyone_off_a_year() {
+    on_stage(|s| {
+        let w = with_old_things();
+        fs::remove_dir_all(w.at("lib")).unwrap();
+        let v = w.open(Csdb::default());
+        v.window.invoke_open_old();
+        v.window.invoke_browse_year(1988);
+        s.run(1500);
+        assert_eq!(v.window.get_page(), Page::Group);
+        v.window.invoke_back();
+        assert_eq!(v.window.get_page(), Page::Old);
+    })
+}
+
+#[test]
 fn a_long_year_shows_the_rest_where_the_list_ended() {
     on_stage(|s| {
         let w = with_old_things();
@@ -955,9 +985,13 @@ fn a_long_year_shows_the_rest_where_the_list_ended() {
         s.until("the rest", || names(&v).len() == 215);
         assert_eq!((&names(&v)[..200], more(&v)), (&had[..], 0));
         assert_eq!(v.window.get_group_stamp(), top, "it went back to the top");
-        // Another kind starts from the beginning again.
+        // Another kind starts from the beginning again, even if the old row is clicked before its answer comes.
         v.window.invoke_set_group_kind(1);
-        s.until("its demos", || names(&v).len() == 200 && more(&v) == 1);
+        v.window.global::<Do>().invoke_show_more();
+        s.until("its demos", || names(&v).len() == 209);
+        assert!(v.window.get_group_stamp() > top, "it starts half way down");
+        v.window.invoke_set_group_kind(0);
+        s.until("both", || names(&v).len() == 200 && more(&v) == 1);
         v.close();
     })
 }
