@@ -260,11 +260,11 @@ fn gamebase_says_what_year_a_game_is_from_and_tunes_only_if_it_does_not_know() {
     files.extend([crack("Aces", "Ikari"), "GB/P/PAAA - PZZZ/Pair/TWINS1.D64".into(), "GB/P/PAAA - PZZZ/Pair/TWINS2.D64".into()]);
     let w = World::new(&games, &files.iter().map(|f| (f.as_str(), "x")).collect::<Vec<_>>());
     let i = w.index();
-    for (n, y) in [("Aces", 2001), ("Blank", 1984), ("Unlisted", 1984), ("Last", 2024)] { i.set_year(n, y, "A tune").unwrap() }
+    for (n, y) in [("Aces", 2001), ("Blank", 1984), ("Unlisted", 1984), ("Last", 2024), ("Twins", 1984), ("Soon", 1984)] { i.set_year(n, y, "A tune").unwrap() }
     let of = |year| { let y = i.of_year(year).unwrap(); let mut g: Vec<_> = y.games.into_iter().map(|g| (g.title, g.maker, g.known.map(|k| k.id))).collect(); g.sort(); (g, y.undated.len()) };
     let s = |a: &str, b: &str, id| (a.to_string(), b.to_string(), id);
-    // Which of the twins a crack is can't be known, and there is no other copy of them.
-    assert_eq!(of(1984), (vec![s("aces", "Virgin", Some(1)), s("blank", "A tune", None), s("pair", "One", Some(8)), s("pair", "Two", Some(9)), s("unlisted", "A tune", None)], 0));
+    // Which of the twins a crack is can't be known, but its tune agrees with one of them. A preview stays out, whatever its tune says.
+    assert_eq!(of(1984), (vec![s("aces", "Virgin", Some(1)), s("blank", "A tune", None), s("pair", "One", Some(8)), s("pair", "Two", Some(9)), s("twins", "A tune", None), s("unlisted", "A tune", None)], 0));
     assert_eq!(of(2001).0, []);
     // GameBase has nothing as new as this.
     assert_eq!(of(2024).0, [s("last", "A tune", None)]);

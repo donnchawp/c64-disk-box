@@ -50,7 +50,7 @@ pub struct Item { pub release: Release, pub versions: usize, /** For finding the
 pub struct Competition { pub year: i32, pub name: String, pub entries: usize, pub kinds: Vec<Kind> }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Found { pub competitions: Vec<Competition>, /** Those with any competitions, newest first. */ pub years: Vec<i32>, pub groups: Vec<Group>, pub all_groups: usize, pub items: Vec<Item>, pub all_items: usize, /** Nothing much matched, so these are guesses. */ pub close: Vec<Item>, pub close_groups: Vec<Group>, /** Games found by who made or published them. */ pub made: Vec<Made> }
+pub struct Found { pub competitions: Vec<Competition>, /** Those with any competitions, newest first. */ pub years: Vec<i32>, pub groups: Vec<Group>, pub all_groups: usize, pub items: Vec<Item>, pub all_items: usize, /** Nothing much matched, so these are guesses. */ pub close: Vec<Item>, pub close_groups: Vec<Group>, /** Games found by who made or published them. */ pub made: Vec<Made>, /** Which game an item is, by its place in `items`, if others have its title. In order. */ pub apart: Vec<(usize, Made)> }
 /// A game, which of GameBase's it is, and why it was found. `files` are its own in a folder that others share.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Made { pub item: Item, pub why: String, pub game: u32, pub files: Vec<String> }
@@ -244,7 +244,11 @@ impl Index {
             .filter(|r| r.id.is_some() || r.entries.iter().any(|e| !holds_parties(&e.collection))).collect();
         // GameBase knows better than the tunes, which can be from a remix.
         let known = self.dated(year)?;
-        let mut dated = games(releases(&format!("SELECT {RELEASE}, d.title, d.maker FROM dates d JOIN releases r ON r.family = d.family WHERE d.year = ?1 AND (?2 OR d.title NOT IN (SELECT title FROM gb_games WHERE json_extract(about, '$.year') > 0)) ORDER BY d.title"), &[&year, &known.is_none()])?);
+        // If several games share a title and it has no copy of its own, a tune still counts if it agrees with one of them.
+        let mut dated = games(releases(&format!("SELECT {RELEASE}, d.title, d.maker FROM dates d JOIN releases r ON r.family = d.family WHERE d.year = ?1 AND (?2 OR d.title NOT IN (SELECT title FROM gb_games WHERE json_extract(about, '$.year') > 0)
+            OR d.title IN (SELECT title FROM gb_games WHERE json_extract(about, '$.year') = ?1 AND instr(lower(name || json_extract(about, '$.publisher')), 'preview') = 0)) ORDER BY d.title"), &[&year, &known.is_none()])?);
+        let have: HashSet<&str> = known.iter().flatten().map(|g| g.title.as_str()).collect();
+        dated.retain(|g| !have.contains(g.title.as_str()));
         let sure = known.is_some();
         dated.extend(known.into_iter().flatten());
         dated.sort_by_key(|g| std::cmp::Reverse(g.known.as_ref().map_or(g.versions.len(), |k| k.count)));
@@ -300,13 +304,17 @@ impl Index {
                 let all_items = demos.len() + games.len();
                 // Only as many as are shown are looked up.
                 let mut games = games.into_iter().filter_map(|g| {
-                    let versions = match &g.known { Some(k) => self.to_run(k.id).ok()?.0, None => g.versions };
+                    let (versions, files) = match &g.known { Some(k) => self.to_run(k.id).ok()?, None => (g.versions, vec![]) };
                     let release = versions.iter().min_by_key(|r| r.name.len())?.clone();
-                    Some(Item { family: format!("{SPELT}{}", release.name), versions: versions.len(), release })
+                    let item = Item { family: format!("{SPELT}{}", release.name), versions: versions.len(), release };
+                    let shared = g.known.filter(|k| self.sole(k.id).is_none());
+                    let why = if g.maker.is_empty() { Kind::Game.label().to_string() } else { format!("Published by {}", g.maker) };
+                    Some((item.clone(), shared.map(|k| Made { item, why, game: k.id, files })))
                 });
                 // They take turns, so neither is far down.
-                let items = std::iter::from_fn(|| match (games.next(), demos.next()) { (None, None) => None, (g, d) => Some(g.into_iter().chain(d)) }).flatten().take(MOST).collect();
-                Ok(Found { items, all_items, ..Default::default() })
+                let (items, which): (Vec<Item>, Vec<Option<Made>>) = std::iter::from_fn(|| match (games.next(), demos.next()) { (None, None) => None, (g, d) => Some(g.into_iter().chain(d.map(|d| (d, None)))) }).flatten().take(MOST).unzip();
+                let apart = which.into_iter().enumerate().filter_map(|(n, m)| Some((n, m?))).collect();
+                Ok(Found { items, all_items, apart, ..Default::default() })
             }
             Query::Versions(family) if family.starts_with(SPELT) => self.look(&Query::Title(family[SPELT.len()..].into())),
             Query::Versions(family) => {

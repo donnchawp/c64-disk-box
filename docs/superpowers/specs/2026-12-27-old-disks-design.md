@@ -122,6 +122,8 @@ Added on 29 December 2026, once the app could read GameBase64. If its folder is 
 - The well-known ones come from the top quarter by versions, but never more than 100, or a busy year would reach down to games with three versions.
 - Previews are left out, and the wildcard is never an educational program.
 - If several games share a title, nobody can say whose the cracks are. The disk uses GameBase's own copy and remembers which game and file it is.
+- If GameBase has no copy of any of them, a tune still counts if its year is the same as one of theirs.
+- The list of a year has each of them on its own row, saying who published it.
 - Without GameBase, and for newer years, everything is as described above. Disks that were already made don't change.
 
 ## When things go wrong

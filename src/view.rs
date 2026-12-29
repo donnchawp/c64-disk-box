@@ -682,7 +682,8 @@ impl View {
                 Query::Group { .. } | Query::From { .. } if *self.group.borrow() == Some(q.clone()) => {
                     self.remember(f.items.iter().map(|i| &i.release));
                     w.set_group_summary(if f.items.len() < f.all_items { format!("The first {} of {}", f.items.len(), plural(f.all_items, "release")) } else { plural(f.all_items, "release") }.into());
-                    self.in_group.set(f.items.into_iter().map(Shown::Item).collect());
+                    let mut apart = f.apart.into_iter().peekable();
+                    self.in_group.set(f.items.into_iter().enumerate().map(|(n, i)| apart.next_if(|a| a.0 == n).map_or(Shown::Item(i), |a| Shown::Made(a.1))).collect());
                     if self.fresh_group.take() { w.set_group_stamp(w.get_group_stamp() + 1) }
                 }
                 Query::Year(y) if *y == self.year.get() => {
