@@ -940,6 +940,29 @@ fn a_year_can_be_browsed_without_making_a_disk() {
 }
 
 #[test]
+fn a_long_year_shows_the_rest_where_the_list_ended() {
+    on_stage(|s| {
+        let w = with_old_things();
+        for n in 0..200 { super::touch(&w.at("lib/Demos"), &format!("1988/Crowd {n}/Part {n}/a.d64")) }
+        let v = at_old_disks(s, &w);
+        let names = |v: &View| v.window.get_group_lines().iter().filter(|l| l.more.is_empty()).map(|l| l.tile.name.to_string()).collect::<Vec<_>>();
+        let more = |v: &View| v.window.get_group_lines().iter().map(|l| l.more).filter(|m| !m.is_empty()).count();
+        v.window.invoke_browse_year(1988);
+        s.until("the year", || names(&v).len() == 200);
+        assert_eq!(more(&v), 1);
+        let (had, top) = (names(&v), v.window.get_group_stamp());
+        v.window.global::<Do>().invoke_show_more();
+        s.until("the rest", || names(&v).len() == 215);
+        assert_eq!((&names(&v)[..200], more(&v)), (&had[..], 0));
+        assert_eq!(v.window.get_group_stamp(), top, "it went back to the top");
+        // Another kind starts from the beginning again.
+        v.window.invoke_set_group_kind(1);
+        s.until("its demos", || names(&v).len() == 200 && more(&v) == 1);
+        v.close();
+    })
+}
+
+#[test]
 fn surprise_me_prefers_a_year_without_a_disk() {
     on_stage(|s| {
         let w = with_old_things();

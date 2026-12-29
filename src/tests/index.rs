@@ -251,7 +251,7 @@ fn only_years_with_enough_for_a_disk_are_offered() {
 #[test]
 fn a_years_list_starts_with_its_best() {
     let (_d, i) = with_years();
-    let list = |kind| { let f = i.look(&Query::From { year: 1988, kind }).unwrap(); (f.all_items, f.items.into_iter().map(|i| (i.release.name, i.versions)).collect::<Vec<_>>()) };
+    let list = |kind| { let f = i.look(&Query::From { year: 1988, kind, most: 200 }).unwrap(); (f.all_items, f.items.into_iter().map(|i| (i.release.name, i.versions)).collect::<Vec<_>>()) };
     let (all, items) = list(None);
     assert_eq!((all, items.len()), (5, 5));
     assert_eq!(items[..2], [("Commando".to_string(), 3), ("Demo 1988 2".to_string(), 1)]);
@@ -267,6 +267,6 @@ fn every_spelling_of_a_game_is_among_its_versions() {
     let all = |name: &str| i.look(&Query::Title(name.into())).unwrap().items.len();
     assert_eq!((all("Last Ninja"), all("Commando +3")), (2, 3));
     // A line in a year's list opens as many as it says.
-    let line = i.look(&Query::From { year: 1987, kind: None }).unwrap().items.remove(0);
+    let line = i.look(&Query::From { year: 1987, kind: None, most: 200 }).unwrap().items.remove(0);
     assert_eq!((line.versions, i.look(&Query::Versions(line.family)).unwrap().items.len()), (2, 2));
 }

@@ -349,14 +349,14 @@ impl View {
         on!(on_set_found_kind, |v, k| { v.window.set_found_kind(k); let t = v.window.get_shelf_search(); v.look_for(&t) });
         on!(on_set_group_kind, |v, k| { v.window.set_group_kind(k); 
             let (year, name) = (match &*v.group.borrow() { Some(Query::From { year, .. }) => Some(*year), _ => None }, v.window.get_group_heading());
-            match year { Some(y) => v.look_at_year(y), None => v.look_at_group(&name) }
+            match year { Some(y) => v.look_at_year(y, MOST), None => v.look_at_group(&name) }
         });
         act!(on_all_versions, |v, name| { let q = Query::Title(name.into()); *v.family.borrow_mut() = Some(q.clone()); v.ask_for(q) });
         on!(on_open_old, |v| v.open_old());
         on!(on_make_old, |v, year| v.make_old(year));
         on!(on_browse_year, |v, year| {
             v.show_group_page(&format!("Everything from {year}"));
-            v.look_at_year(year)
+            v.look_at_year(year, MOST)
         });
         on!(on_surprise, |v| v.surprise());
         on!(on_open_show, |v| v.open_show());
@@ -377,7 +377,11 @@ impl View {
             Ok(What::Old(year)) => { let _ = shelf::star_old(&v.store, year); v.draw_old(); v.show_shelf_again() }
             _ => {}
         });
-        act!(on_show_more, |v| if v.window.get_page() == Page::Found { v.all_matches.set(true); v.search_again() } else { v.unfolded.set(!v.unfolded.get()); v.draw_year() });
+        act!(on_show_more, |v| match v.window.get_page() {
+            Page::Found => { v.all_matches.set(true); v.search_again() }
+            Page::Group => v.show_all_of_year(),
+            _ => { v.unfolded.set(!v.unfolded.get()); v.draw_year() }
+        });
         on!(on_open_competitions, |v| v.open_competitions());
         on!(on_set_year, |v, y| { v.year.set(y); v.unfolded.set(false); v.window.set_year_stamp(v.window.get_year_stamp() + 1); v.ask_for(Query::Year(y)) });
         on!(on_back, |v| v.go_back());
@@ -688,8 +692,11 @@ impl View {
                 Query::Group { .. } | Query::From { .. } if *self.group.borrow() == Some(q.clone()) => {
                     self.remember(f.items.iter().map(|i| &i.release));
                     w.set_group_summary(if f.items.len() < f.all_items { format!("The first {} of {}", f.items.len(), plural(f.all_items, "release")) } else { plural(f.all_items, "release") }.into());
+                    let more = f.all_items > f.items.len();
                     let mut apart = f.apart.into_iter().peekable();
-                    self.in_group.set(f.items.into_iter().enumerate().map(|(n, i)| apart.next_if(|a| a.0 == n).map_or(Shown::Item(i), |a| Shown::Made(a.1))).collect());
+                    let mut lines: Vec<Shown> = f.items.into_iter().enumerate().map(|(n, i)| apart.next_if(|a| a.0 == n).map_or(Shown::Item(i), |a| Shown::Made(a.1))).collect();
+                    if more { lines.push(Shown::More(format!("Show all {}", plural(f.all_items, "release")))) }
+                    self.in_group.set(lines);
                     if self.fresh_group.take() { w.set_group_stamp(w.get_group_stamp() + 1) }
                 }
                 Query::Year(y) if *y == self.year.get() => {
@@ -804,11 +811,16 @@ impl View {
         self.window.set_old_year(year);
         self.draw_picks()
     }
-    fn look_at_year(&self, year: i32) {
-        let q = Query::From { year, kind: Self::kind(self.window.get_group_kind()) };
+    fn look_at_year(&self, year: i32, most: usize) {
+        let q = Query::From { year, kind: Self::kind(self.window.get_group_kind()), most };
         *self.group.borrow_mut() = Some(q.clone());
-        self.fresh_group.set(true);
+        // A longer list stays where it is.
+        self.fresh_group.set(most == MOST);
         self.ask_for(q)
+    }
+    fn show_all_of_year(&self) {
+        let Some(Query::From { year, .. }) = *self.group.borrow() else { return };
+        self.look_at_year(year, usize::MAX)
     }
 
     // Competitions
@@ -1251,7 +1263,7 @@ impl View {
         let year = self.window.get_old_year();
         if year > 0 {
             self.show_group_page(&format!("More from {year}"));
-            return self.look_at_year(year)
+            return self.look_at_year(year, MOST)
         }
         let Some(v) = self.version() else { return };
         self.go(Page::Box);

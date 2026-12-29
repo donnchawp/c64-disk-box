@@ -31,8 +31,8 @@ pub enum Query {
     Intros,
     /// The years an old disk can be made from.
     OldYears,
-    /// Demos and games from a year, the best first.
-    From { year: i32, kind: Option<Kind> },
+    /// Demos and games from a year, the best first, but no more than `most`.
+    From { year: i32, kind: Option<Kind>, most: usize },
     /// One year's competitions, or the newest year's for 0.
     Year(i32),
     /// The other years of a competition.
@@ -290,11 +290,11 @@ impl Index {
                 let years = self.0.prepare("SELECT year FROM releases WHERE kind = ? AND year > 0 GROUP BY year HAVING count(*) >= 3 ORDER BY year DESC")?.query_map([Kind::Demo as i64], |r| r.get(0))?.flatten().collect();
                 Ok(Found { years, ..Default::default() })
             }
-            Query::From { year, kind: Some(k) } if !matches!(k, Kind::Demo | Kind::Game) => {
-                let (items, all_items) = self.items("r.year = ?1", vec![(*year).into()], "0", Some(*k), MOST, false)?;
+            Query::From { year, kind: Some(k), most } if !matches!(k, Kind::Demo | Kind::Game) => {
+                let (items, all_items) = self.items("r.year = ?1", vec![(*year).into()], "0", Some(*k), *most, false)?;
                 Ok(Found { items, all_items, ..Default::default() })
             }
-            Query::From { year, kind } => {
+            Query::From { year, kind, most } => {
                 let y = self.of_year(*year)?;
                 let mut demos = y.demos;
                 demos.sort_by_cached_key(|r| (std::cmp::Reverse(r.rating_hint()), plain(&r.name)));
@@ -312,7 +312,9 @@ impl Index {
                     Some((item.clone(), shared.map(|k| Made { item, why, game: k.id, files })))
                 });
                 // They take turns, so neither is far down.
-                let (items, which): (Vec<Item>, Vec<Option<Made>>) = std::iter::from_fn(|| match (games.next(), demos.next()) { (None, None) => None, (g, d) => Some(g.into_iter().chain(d.map(|d| (d, None)))) }).flatten().take(MOST).unzip();
+                let (items, which): (Vec<Item>, Vec<Option<Made>>) = std::iter::from_fn(|| match (games.next(), demos.next()) { (None, None) => None, (g, d) => Some(g.into_iter().chain(d.map(|d| (d, None)))) }).flatten().take(*most).unzip();
+                // Some only turn out to have nothing to run once they are looked up.
+                let all_items = if items.len() < *most { items.len() } else { all_items };
                 let apart = which.into_iter().enumerate().filter_map(|(n, m)| Some((n, m?))).collect();
                 Ok(Found { items, all_items, apart, ..Default::default() })
             }
