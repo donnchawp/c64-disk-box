@@ -49,7 +49,9 @@ Open the app after Assembly64 updates, before you restart Assembly64. It clears 
 
 Click **Disks**, then pick a year, or let the app pick one, and it makes a disk of three demos and three games from your library. It goes for cracked games where it can, because you get the intros too. Sometimes those are better than the game! Each game links to all the other versions you have.
 
-The library doesn't say when a game came out, so the app looks for its music in the HVSC collections and uses the year from that. It's wrong now and then, and a game with no date might turn up as a surprise.
+The library doesn't say when a game came out. If you have GameBase64 (there's more about that below), the app gets the year from there, and picks from thousands more games.
+
+If you don't, or if it's a game that GameBase64 doesn't know, the app looks for its music in the HVSC collections and uses the year from that. It's wrong now and then, and a game with no date might turn up as a surprise.
 
 ## GameBase64
 

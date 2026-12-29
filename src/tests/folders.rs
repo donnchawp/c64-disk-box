@@ -73,3 +73,11 @@ fn games_filed_twice_or_updated_in_place_are_all_reachable() {
     run.sort();
     assert_eq!(run, ["new.d64", "old.d64", "one.d64", "two.d64"]);
 }
+
+#[test]
+fn games_for_burning_to_a_chip_are_left_out_as_they_cannot_be_run() {
+    let d = tempfile::tempdir().unwrap();
+    for f in ["bin/E/Elite/Elite.bin", "crt/E/Elite/Elite.crt", "prg/E/Elite/Elite.prg"] { touch(&d.path().join("Here"), f) }
+    let found = read(&lib(d.path(), "OneLoad64"), "OneLoad64", &|| false).unwrap();
+    assert_eq!(found.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["crt/E/Elite", "prg/E/Elite"]);
+}

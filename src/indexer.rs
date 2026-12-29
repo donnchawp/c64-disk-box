@@ -157,7 +157,9 @@ pub fn mark(lib: &Library, collection: &str) -> Option<String> {
     let folder = lib.root.join(lib.folders.get(collection)?);
     if !folder.is_dir() { return None }
     let (version, when) = lib.installed(collection).unwrap_or((String::new(), SystemTime::UNIX_EPOCH));
-    Some(format!("{version} {} {}", when.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis(), folder.display()))
+    // It was once read with games that can't be run, so it has to be read again.
+    let again = if collection == folders::ONELOAD { " 2" } else { "" };
+    Some(format!("{version} {} {}{again}", when.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis(), folder.display()))
 }
 
 /// Answers only the latest search of each sort, so fast typing never builds a queue.

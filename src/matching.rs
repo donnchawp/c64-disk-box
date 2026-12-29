@@ -1,5 +1,5 @@
 //! Works out which of GameBase's games a release is. If in doubt, it doesn't say.
-use crate::{dates, folders::short, gamebase::inside, index::{family, Index, Item, Made}, library::{everything, subfolders, Library}, model::{Kind, Release}};
+use crate::{dates, folders::short, gamebase::{inside, Game}, index::{family, Index, Item, Made}, library::{everything, subfolders, Library}, model::{Kind, Release}, old::{self, Known}};
 use anyhow::{bail, Result};
 use regex::Regex;
 use rusqlite::{params, params_from_iter, OptionalExtension, Transaction, TransactionBehavior::Immediate};
@@ -168,19 +168,43 @@ impl Index {
         Ok(all)
     }
 
+    /// What can be run as this game, and the names of its files in GameBase's folder. With a title that others share, only GameBase's own copy is certain to be it.
+    pub fn to_run(&self, id: u32) -> Result<(Vec<Release>, Vec<String>)> {
+        let own = self.game_files(id)?;
+        let versions = if self.sole(id).is_some() { self.versions_of(id)? } else { own.iter().take(1).filter_map(|f| self.release_at(GAMEBASE, &f.0)).collect() };
+        Ok((versions, own.into_iter().map(|f| f.1).collect()))
+    }
+    /// The games in the library that GameBase says are from this year, or nothing if GameBase isn't used or isn't that new.
+    pub(crate) fn dated(&self, year: i32) -> Result<Option<Vec<old::Game>>> {
+        const YEAR: &str = "json_extract(about, '$.year')";
+        let newest: Option<i32> = self.0.query_row(&format!("SELECT max({YEAR}) FROM gb_games"), [], |r| r.get(0))?;
+        if newest.is_none_or(|n| n < year) { return Ok(None) }
+        let mut q = self.0.prepare(&format!("SELECT id, title, about, (SELECT count(*) FROM gb_games o WHERE o.title = g.title) FROM gb_games g WHERE {YEAR} = ? ORDER BY id"))?;
+        let all: Vec<(u32, String, String, usize)> = q.query_map([year], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? as usize)))?.flatten().collect();
+        let mut out = vec![];
+        for (id, title, about, namesakes) in all {
+            let g: Game = serde_json::from_str(&about)?;
+            if [&g.name, &g.publisher].iter().any(|n| n.to_lowercase().contains("preview")) { continue }
+            if if self.sole(id).is_some() { !self.has_game(id) } else { self.game_files(id)?.is_empty() } { continue }
+            let mut count = 0;
+            for f in families(&title) { count += self.0.prepare_cached("SELECT count(*) FROM releases WHERE family = ?")?.query_row([f], |r| r.get::<_, i64>(0))? as usize }
+            // Nobody knows whose the cracks are, so games with one title share them.
+            out.push(old::Game { title, maker: g.publisher, versions: vec![], known: Some(Known { id, count: count.div_ceil(namesakes.max(1)), educational: g.genre.starts_with("Educational") }) })
+        }
+        Ok(Some(out))
+    }
+
     /// Games found by who made or published them, leaving out families in `had`.
     pub(crate) fn made(&self, found: Vec<(u32, String)>, had: &[Item]) -> Result<Vec<Made>> {
         let mut seen: HashSet<String> = had.iter().map(|i| i.family.clone()).collect();
         let mut out = vec![];
         for (id, why) in found {
-            // With a title that others share, only GameBase's own copy is certain to be this game.
-            let own = self.game_files(id)?;
             let sole = self.sole(id).is_some();
-            let versions = if sole { self.versions_of(id)? } else { own.iter().take(1).filter_map(|f| self.release_at(GAMEBASE, &f.0)).collect() };
+            let (versions, files) = self.to_run(id)?;
             let (n, Some(release)) = (versions.len(), versions.into_iter().next()) else { continue };
             let family = family(Kind::Game, &release.name).unwrap_or_default();
             // Two games can have one title, and even one folder.
-            if if sole { seen.insert(family.clone()) } else { !had.iter().any(|i| i.family == family) } { out.push(Made { item: Item { release, versions: n, family }, why, game: id, files: own.into_iter().map(|f| f.1).collect() }) }
+            if if sole { seen.insert(family.clone()) } else { !had.iter().any(|i| i.family == family) } { out.push(Made { item: Item { release, versions: n, family }, why, game: id, files }) }
         }
         Ok(out)
     }
