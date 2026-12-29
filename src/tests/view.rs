@@ -31,10 +31,13 @@ impl Stage {
         let started = Instant::now();
         while see() != want { assert!(started.elapsed() < Duration::from_secs(40), "never happened: {what}, but {:?}", see()); self.run(20) }
     }
-    pub fn run(&self, ms: u64) {
+    pub fn run(&self, ms: u64) { self.go(ms, true) }
+    /// Runs it while whatever its threads have to say is late.
+    fn run_unanswered(&self, ms: u64) { self.go(ms, false) }
+    fn go(&self, ms: u64, answered: bool) {
         let (t, mut b) = (Instant::now(), vec![Rgb565Pixel(0); 1200 * 860]);
         while t.elapsed() < Duration::from_millis(ms) {
-            while let Some(j) = { let j = JOBS.lock().unwrap().pop_front(); j } { j() }
+            while let Some(j) = { let j = if answered { JOBS.lock().unwrap().pop_front() } else { None }; j } { j() }
             slint::platform::update_timers_and_animations();
             self.0.draw_if_needed(|r| { r.render(&mut b, 1200); });
             std::thread::sleep(Duration::from_millis(3));
@@ -443,19 +446,29 @@ fn moving_the_folder_never_freezes_the_window() {
 #[test]
 fn csdb_is_not_asked_about_results_that_were_only_typed_past() {
     on_stage(|s| {
-        let w = with_demos();
-        set_contact(&w.store(), "me@example.org").unwrap();
-        // Keeps these demos off the first disk, which would look them up.
-        w.store().put("disc", "5.0.0", &Disc::default()).unwrap();
-        let c = Csdb::default();
-        let v = w.open(c.clone());
-        s.until("first disk", || !w.stored().is_empty());
-        typed(&v, "leaving");
-        s.until("results", || found(&v).contains(&"Leaving Teramis".into()));
-        s.run(300);
-        typed(&v, "legacy");
-        s.until("a picture", || v.window.get_found_lines().iter().any(|l| l.tile.name == "Legacy" && l.tile.has_image));
-        assert!(!c.asked.lock().unwrap().iter().any(|u| u.contains("id=902")));
+        // On a slow computer the pause can be long enough to count as having stopped typing.
+        let typed_past = || {
+            let w = with_demos();
+            set_contact(&w.store(), "me@example.org").unwrap();
+            // Keeps these demos off the first disk, which would look them up.
+            w.store().put("disc", "5.0.0", &Disc::default()).unwrap();
+            let c = Csdb::default();
+            let v = w.open(c.clone());
+            s.until("first disk", || !w.stored().is_empty());
+            let began = Instant::now();
+            typed(&v, "leaving");
+            s.until("results", || found(&v).contains(&"Leaving Teramis".into()));
+            s.run(300);
+            if began.elapsed() > Duration::from_millis(600) { v.close(); return false }
+            typed(&v, "legacy");
+            // However long the next results take.
+            s.run_unanswered(1200);
+            s.until("a picture", || v.window.get_found_lines().iter().any(|l| l.tile.name == "Legacy" && l.tile.has_image));
+            assert!(!c.asked.lock().unwrap().iter().any(|u| u.contains("id=902")));
+            v.close();
+            true
+        };
+        assert!((0..8).any(|_| typed_past()), "this computer is too slow to tell");
     })
 }
 
