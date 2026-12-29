@@ -8,7 +8,7 @@ If you don't fancy what's on it, click **Make me another disk** and you'll get a
 
 ![A disk made from the update of 26 December 2026, with a demo by Censor Design and games from Triad and Bad Karma](docs/images/disk.png)
 
-You'll need Assembly64, because it does all the downloading, and VICE 3.9. I've only tried this on a Mac so far.
+You'll need Assembly64, because it does all the downloading, and the latest version of VICE. I've mostly used this on a Mac, but it has run a demo on Linux too.
 
 ## Installing it
 
