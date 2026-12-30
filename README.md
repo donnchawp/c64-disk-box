@@ -2,11 +2,13 @@
 
 I used to swap C64 disks with friends years ago. These days I use [Assembly64](https://assembly64.hackerswithstyle.se/assembly/index.html), and it has more C64 stuff than I'll ever get through, but when it updates I find it hard to see what's new.
 
-So this makes me a disk. Every time Assembly64 updates you get one demo, two games and a note, like a friend used to send. Click a picture and it runs in [VICE](https://vice-emu.sourceforge.io/).
+So this makes me new disks. Every time Assembly64 updates you get a mixed disk with one demo, two games and a note, like a friend used to send. Click a picture and it runs in [VICE](https://vice-emu.sourceforge.io/).
 
 If you don't fancy what's on it, click **Make me another disk** and you'll get a different demo and games from the same update. Everything else that arrived is in the box behind the disk, if you'd rather look through it all yourself.
 
 ![A disk made from the update of 26 December 2026, with a demo by Censor Design and games from Triad and Bad Karma](docs/images/disk.png)
+
+There's a short introduction, with a link to the downloads, at [c64diskbox.wordpress.com](https://c64diskbox.wordpress.com/).
 
 You'll need Assembly64, because it does all the downloading, and the latest version of VICE. I've mostly used this on a Mac, but it has run a demo on Linux too.
 
