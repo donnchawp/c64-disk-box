@@ -53,10 +53,10 @@ Open the app after Assembly64 updates, before you restart Assembly64. It clears 
 
 If you have an Ultimate 64 on your network, demos and games can run on that instead. Click **Find it** in **Settings**, or type its address, then click **Save**. **Ultimate 64** is then in the menu beside **Run**, and you can choose it for all your demos, games and so on in Settings. macOS will ask if the app can use your local network.
 
-It runs programs, cartridges, tunes and `.d64` disks, and the disk buttons work there too. If it isn't switched on, or it's something the app can't run there yet (tapes, `.d81` and `.g64` disks, and anything with a `.reu` file), it runs in VICE and the bar tells you why. The intro show always uses VICE. You can choose which of your VICE setups it uses for this in **Settings**.
+It runs programs, cartridges, tunes and disks, and the disk buttons work there too. A `.reu` file is sent as well, and a 16 MB one takes about 40 seconds. `.g64` disks need firmware 3.15 or later. If it isn't switched on, or it's a tape, it runs in VICE and the bar tells you why. The intro show always uses VICE. You can choose which of your VICE setups it uses for this in **Settings**.
 
 - Saves you make on the Ultimate aren't kept. If you saved to a disk in VICE, the Ultimate gets that one.
-- **Stop** resets the C64 and takes out any cartridge the app started. If you quit the app, whatever is running there carries on.
+- **Stop** resets the C64 and takes out any cartridge the app started. If the app changed the drive type or the memory expansion to run something, it changes them back. If you quit the app, whatever is running there carries on.
 - Drive A has to be on as device 8, and the web and DMA services have to be on in the network settings. They are unless you changed them.
 - If it has a network password, that's kept in `Data` with your other settings. It isn't encrypted.
 

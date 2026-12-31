@@ -66,13 +66,15 @@ The app checks that the machine answers before something is run on it, in the ba
 |---|---|
 | PRG, CRT, SID | Uploaded to `/v1/runners` |
 | D64 up to 200,000 bytes | `RUN_IMG` on TCP port 64, which mounts, loads and runs. Bigger ones are silently dropped |
-| Bigger D64, and G64, D71, D81 | Set the drive type, upload to `/v1/drives/a:mount`, reset, then type `LOAD"*",8,1` and `RUN` through the keyboard buffer |
+| Bigger D64, and G64, D71, D81 | Upload to `/v1/drives/a:mount`, which also sets the drive type, then send a tiny program to `run_prg` that queues the keys for `LOAD"*",8,1` and `RUN`. After a D71 or D81, Stop puts the drive type back, because a D64 would stay in a 1571 |
 | Another side | Uploaded to `/v1/drives/a:mount`, with no reset |
 | `.reu` | Switch the expansion on at the right size, fill it through port 64, then run. Put the setting back on Stop. 16 MB takes about 40 seconds, so the bar shows how far it has got, and Stop cancels it *(my call)* |
 | T64 | Not in the first version. It runs in VICE |
 
 - `saves::begin` already makes copies, so the Ultimate starts from any save kept from VICE, and nothing can write to the library. While something that can save is running, the bar says saves aren't kept.
 - Successful answers can have something in their `errors` list, so only the HTTP status counts.
+- A 403 when putting a disk in means the last one still has changes to write, so the app tries again for a few seconds. For anything else it means a wrong password.
+- If the app is closed while something runs, the drive type and expansion stay changed until the Ultimate is switched off.
 - Settings are changed in memory only, never with `save_to_flash`.
 
 ## Tested
@@ -91,13 +93,15 @@ On Donncha's Ultimate 64 with firmware 3.14d, using a script that has since been
 - The colon in a command such as `runners:run_prg` must not be sent as `%3A`, or the answer is 404.
 - **From the app itself,** Donncha has since run a demo from a D64, swapped disks, played a SID, reset the C64 with Stop, and had VICE take over with the Ultimate off.
 - **Cartridges** (Acid Runner, Double Dragon II) start, but Stop started them again, and running one twice left the screen black. The app now reboots the C64 on Stop and before each cartridge. Both work now, and so does a D64 run straight after a cartridge.
-- **Not tried yet:** G64, D71, a D64 too big for port 64, a network password, and firmware 3.15.
+- **The loader** for the other disk types was tried in VICE with a D64, G64, D71 and D81. From the app, a D81 (Alien 3), a D71 (Ultima IV Gold), a 2 MB `.reu` (Llama2.C64) and a 16 MB one (HaunebuII) all worked on the real machine.
+- **G64 needs firmware 3.15.** Older firmware leaves it out of the table of disk types for `/v1/drives`, and the source of 3.14d and 3.14e shows it. The app uses VICE and says which firmware it needs.
+- **Not tried yet:** G64 on firmware 3.15, a D64 too big for port 64, a network password, and firmware 3.15.
 
 ## Order of work
 
 1. **Hardware test,** with a throwaway script. Done, and nothing had to be dropped.
 2. **First version:** Settings, the fallback, PRG, CRT, SID, D64 and swapping sides.
-3. **Then:** the other disk types and `.reu` files.
+3. **Then:** the other disk types and `.reu` files. Done, except that G64 has only been tried in VICE.
 4. **Then:** the intro show, which falls back only when it starts.
 
 The script is deleted when the first version is finished.

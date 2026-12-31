@@ -1423,8 +1423,9 @@ fn without_an_answer_it_runs_in_vice_and_says_why() {
 fn what_the_ultimate_refuses_runs_in_vice() {
     on_stage(|s| {
         let (w, m) = (World::new(), Pretend { refuses: "run_prg", ..Default::default() }.on());
-        for f in walk(&w.at("lib/Games")) { if f.ends_with("extra.d64") { fs::rename(&f, f.with_extension("prg")).unwrap() } else { fs::rename(&f, f.with_extension("d81")).unwrap() } }
+        for f in walk(&w.at("lib/Games")) { if f.ends_with("extra.d64") { fs::rename(&f, f.with_extension("prg")).unwrap() } else { fs::rename(&f, f.with_extension("t64")).unwrap() } }
         for_the_ultimate(&w, &m.address);
+        crate::vice::choose_for_tapes(&w.store(), "Ultimate 64").unwrap();
         // Known beforehand, so it isn't even asked.
         let v = run_first(s, &w);
         s.until("VICE", || in_vice(&w) == 1);
@@ -1433,6 +1434,29 @@ fn what_the_ultimate_refuses_runs_in_vice() {
         v.window.invoke_play_file(2);
         s.until("VICE again", || in_vice(&w) == 2);
         assert!(v.window.get_status().contains("can't use this file") && v.window.get_playing());
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_memory_image_goes_to_the_ultimate_and_to_vice_if_that_fails() {
+    on_stage(|s| {
+        let (w, m, bad) = (with_competitions(), Pretend::default().on(), Pretend { refuses: "run_prg", ..Default::default() }.on());
+        let d = w.at("lib/Party/2026/Zoo 2026/C64 Music/01. Group1");
+        fs::remove_file(d.join("tune1.d64")).unwrap();
+        fs::write(d.join("a.prg"), "a").unwrap();
+        fs::write(d.join("one.reu"), vec![1; 128 * 1024]).unwrap();
+        for_the_ultimate(&w, &m.address);
+        let v = at_competitions(s, &w);
+        click(&v, "Zoo 2026");
+        s.until("its entries", || tiles(&v).len() == 6);
+        v.window.global::<Do>().invoke_run(tile(&v, "Group1").0);
+        s.until("the program", || v.window.get_status().contains("on your Ultimate"));
+        assert!(m.did().contains(&("fill memory".into(), vec![1; 128 * 1024])) && in_vice(&w) == 0);
+        crate::ultimate::save(&w.store(), Some(&bad.address)).unwrap();
+        v.window.global::<Do>().invoke_run(tile(&v, "Group1").0);
+        s.until("VICE", || in_vice(&w) == 1);
+        assert!(fs::read_to_string(w.at("vice/x64sc.log")).unwrap().contains("one.reu"));
     })
 }
 
@@ -1488,8 +1512,9 @@ fn the_reason_for_using_vice_stays_in_the_bar() {
     on_stage(|s| {
         // Stopping the one before goes wrong, but that is old news by then.
         let (w, m) = (World::new(), Pretend { refuses: "reboot", ..Default::default() }.on());
-        for f in walk(&w.at("lib/Games")) { if f.ends_with("extra.d64") { fs::rename(&f, f.with_extension("d81")).unwrap() } }
+        for f in walk(&w.at("lib/Games")) { if f.ends_with("extra.d64") { fs::rename(&f, f.with_extension("t64")).unwrap() } }
         for_the_ultimate(&w, &m.address);
+        crate::vice::choose_for_tapes(&w.store(), "Ultimate 64").unwrap();
         let v = run_first(s, &w);
         s.until("the disk", || v.window.get_status().contains("aren't kept"));
         v.window.invoke_play_file(2);

@@ -1430,7 +1430,9 @@ impl View {
         let old = self.running.borrow_mut().take().map(|r| r.player);
         if let Some(Player::Ultimate(u)) = &old {
             let u = u.clone();
-            self.send_errand(move || u.reboot(), |v, done| if let Err(t) = done {
+            // It may still be busy sending.
+            u.give_up();
+            self.send_errand(move || u.stop(), |v, done| if let Err(t) = done {
                 // By now something else may be in the bar.
                 if v.running.borrow().is_none() && v.waiting.borrow().is_none() { v.say(&format!("It may still be running: {t}.")) }
             })
@@ -1519,7 +1521,7 @@ impl View {
 
     /// Runs something on the Ultimate if it is there, and in VICE if not.
     fn try_ultimate(&self, c: Chosen) {
-        let Some(at) = ultimate::saved(&self.store).filter(|_| !ultimate::unfit(c.file()) && c.image.is_none()) else { return self.use_vice(c, Trouble::Refused) };
+        let Some(at) = ultimate::saved(&self.store).filter(|_| !ultimate::unfit(c.file())) else { return self.use_vice(c, Trouble::Refused) };
         if self.away.get() { return self.use_vice(c, Trouble::Silent) }
         let (u, disk) = (Ultimate::new(at), is_disk(c.file()));
         self.window.set_status(format!("{}: looking for your Ultimate 64…", c.release.name).into());
@@ -1537,9 +1539,15 @@ impl View {
     }
     fn start_ultimate(&self, u: Ultimate, c: Chosen) {
         let copies = match self.copies(&c) { Ok(x) => x, Err(e) => { self.window.set_on_ultimate(false); return self.say(&e.to_string()) } };
-        let (first, set_aside, name) = (copies.first.clone(), copies.set_aside, c.release.name.clone());
+        let (first, set_aside, name, image) = (copies.first.clone(), copies.set_aside, c.release.name.clone(), c.image.clone());
         self.show_running(c, Player::Ultimate(u.clone()), copies, ": sending it to your Ultimate 64…");
-        self.send_errand(move || u.start(&first), move |v, done| {
+        let (turn, asker, busy, memory) = (self.turn.get(), self.number_opened, name.clone(), image.clone());
+        let last = std::cell::Cell::new(0);
+        let filled = move |percent| if last.replace(percent) != percent {
+            let says = format!("{busy}: filling your Ultimate 64's memory… {percent}%");
+            tell(asker, move |v| if v.turn.get() == turn { v.window.set_status(says.into()) })
+        };
+        self.send_errand(move || u.start(&first, memory.as_deref(), &filled), move |v, done| {
             let t = match done {
                 Ok(()) => { v.say_there(); if set_aside { v.window.set_status(format!("{}{NEWER}", v.window.get_status()).into()) } return }
                 Err(Trouble::Lost) => return v.window.set_status(format!("{name} may be running: {}.", Trouble::Lost).into()),
@@ -1548,7 +1556,7 @@ impl View {
             // It never started, so there is nothing to reset. A disk that was to be swapped in no longer matters.
             let Some(r) = v.running.borrow_mut().take() else { return };
             v.turn.set(v.turn.get() + 1);
-            v.use_vice(Chosen { release: r.release, files: r.files, count: r.disks.len(), index: r.index, memory: r.memory, image: None, setup: Setup::default(), set_aside }, t)
+            v.use_vice(Chosen { release: r.release, files: r.files, count: r.disks.len(), index: r.index, memory: r.memory, image, setup: Setup::default(), set_aside }, t)
         })
     }
     /// Finds out whether the Ultimate is there, for the next time something is run.
