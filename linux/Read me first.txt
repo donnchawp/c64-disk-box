@@ -2,7 +2,7 @@ C64 Disk Box
 
 This is a first try on Linux. It has only been used on a Mac until now, so please say what breaks.
 
-You need a 64-bit Intel or AMD PC, Assembly64 with some collections installed, and VICE 3.9.
+You need a 64-bit Intel or AMD PC, Assembly64 with some collections installed, and the latest version of VICE.
 
 1. Unpack everything into a folder of its own and run ./c64-disk-box
 2. If the app doesn't find VICE, open Settings and choose the folder with x64sc in it. It can't use VICE from Flatpak or Snap yet.
