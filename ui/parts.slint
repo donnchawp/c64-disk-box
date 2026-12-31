@@ -191,6 +191,7 @@ component Tag inherits Rectangle {
     width: n.preferred-width + 12px; height: 20px; border-radius: 3px; background: paper;
     n := Text { text: root.text; font-size: 12px; font-weight: 700; color: C.ink; }
 }
+component AiTag inherits Tag { text: "AI"; paper: #d8d4e6; }
 
 export component Screen inherits Rectangle {
     in property <Tile> tile;
@@ -204,7 +205,7 @@ export component Screen inherits Rectangle {
         background: #211d30b0;
         Text { text: tile.versions > 1 ? tile.versions + " versions" : "Run in VICE"; color: white; font-size: 16px; font-weight: 700; }
     }
-    if tile.ai: Tag { x: parent.width - self.width - 6px; y: parent.height - self.height - 6px; text: "AI"; paper: #d8d4e6; }
+    if tile.ai: AiTag { x: parent.width - self.width - 6px; y: parent.height - self.height - 6px; }
     if tile.kind != "" || tile.versions > 1: Tag { x: 6px; y: parent.height - self.height - 6px; text: tile.kind + (tile.versions > 1 ? (tile.kind != "" ? ", " : "") + tile.versions + " versions" : ""); paper: #dfe3f5; }
 }
 
@@ -268,13 +269,18 @@ export component ItemLine inherits Rectangle {
     property <Tile> tile: line.tile;
     // How wide the list is, to know how many covers or games there is space for once the name has some.
     in property <length> wide;
+    property <bool> shot: line.big && line.games.length == 0;
     property <int> room: max(0, floor((wide - 600px) / 110px));
     property <int> game-room: max(0, floor((wide - 400px) / 140px));
     property <int> unseen: line.more-games + max(0, line.games.length - game-room);
     Strip { enabled: !tile.empty; label: tile.versions > 1 ? "Versions of " + tile.name : "Run " + tile.name; clicked => { Do.run(tile.key); } }
     HorizontalLayout {
         padding-left: 12px; padding-right: 12px; spacing: 10px;
-        if line.big && line.games.length == 0: VerticalLayout { alignment: center; Rectangle { width: 160px; height: 104px; border-radius: 3px; clip: true; background: tile.has-image ? #000 : #e2e0e9; Image { width: 100%; height: 100%; source: tile.image; image-fit: contain; image-rendering: pixelated; } } }
+        if shot: VerticalLayout { alignment: center; Rectangle {
+            width: 160px; height: 104px; border-radius: 3px; clip: true; background: tile.has-image ? #000 : #e2e0e9;
+            Image { width: 100%; height: 100%; source: tile.image; image-fit: contain; image-rendering: pixelated; }
+            if tile.ai && tile.has-image: AiTag { x: parent.width - self.width - 6px; y: parent.height - self.height - 6px; }
+        } }
         VerticalLayout {
             alignment: center; horizontal-stretch: 1; min-width: 60px; spacing: 2px;
             Title { tile: root.tile; }
@@ -307,7 +313,7 @@ export component ItemLine inherits Rectangle {
                 one := TouchArea { mouse-cursor: pointer; clicked => { Do.open-one(tile.key, g.id); } }
             }
         }
-        if tile.ai: VerticalLayout { alignment: center; Tag { text: "AI"; paper: #d8d4e6; } }
+        if tile.ai && !(shot && tile.has-image): VerticalLayout { alignment: center; AiTag { } }
         if tile.versions <= 1: VerticalLayout { alignment: center; HorizontalLayout {
             if tile.on-csdb: Mark { shape: "↗"; unlit: C.blue; label: "Open " + tile.name + " on CSDb"; tip: "Open on CSDb"; clicked => { Do.visit(tile.key); } }
             if tile.group != "": Mark { shape: "♥"; on: tile.liked; lit: #b3364a; label: "Like " + tile.group; tip: tile.liked ? "Stop picking more from " + tile.group : "Pick more from " + tile.group; clicked => { Do.like(tile.group); } }

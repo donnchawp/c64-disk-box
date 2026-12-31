@@ -35,7 +35,7 @@ fn of_group(s: &Stage, v: &View, game: &str, group: &str) -> slint::SharedString
     typed(v, game);
     s.until("the search", || v.window.get_page() == Page::Found && v.window.get_found_lines().iter().any(|l| l.tile.name.contains(game)));
     v.window.global::<Do>().invoke_open_group(group.into());
-    let there = || v.window.get_group_lines().iter().find(|l| l.tile.group == group && l.tile.page).map(|l| l.tile.key);
+    let there = || group_lines(v).iter().find(|l| l.tile.group == group && l.tile.page).map(|l| l.tile.key);
     s.until("the group's version", || there().is_some());
     there().unwrap()
 }
@@ -103,7 +103,7 @@ fn a_crack_that_could_be_several_games_asks_once_and_shows_no_picture_until_then
         let w = with_games(true);
         let v = started(s, &w);
         let key = of_group(s, &v, "Kung Fu", "Ikari");
-        let tile = |v: &View| v.window.get_group_lines().iter().map(|l| l.tile).find(|t| t.key == key).unwrap();
+        let tile = |v: &View| group_lines(v).iter().map(|l| l.tile).find(|t| t.key == key).unwrap();
         s.run(600);
         assert!(!tile(&v).has_image);
         open(s, &v, &key);
@@ -128,7 +128,7 @@ fn a_crack_that_could_be_several_games_asks_once_and_shows_no_picture_until_then
         s.until("the list", || v.window.get_game_asking());
         v.window.invoke_choose_game(0);
         assert_eq!(v.window.get_page(), Page::Group);
-        let tile = |v: &View| v.window.get_group_lines().iter().map(|l| l.tile).find(|t| t.key == key).unwrap();
+        let tile = |v: &View| group_lines(v).iter().map(|l| l.tile).find(|t| t.key == key).unwrap();
         s.until("no picture", || !tile(&v).has_image);
         v.close();
     })
@@ -172,7 +172,7 @@ fn csdbs_picture_comes_before_gamebases() {
         set_contact(&w.store(), "me@example.org").unwrap();
         w.store().add(&crate::capture::Captured { version: "5.0.0".into(), collection: "CSDB-games".into(), seen: "2025-01-01".into(), entries: vec![super::entry("CSDB-games", "A/AAAA - AZZZ/Armalyte/Triad/Armalyte +3", 77, "Armalyte +3", "Triad", 1988)] }).unwrap();
         let v = started(s, &w);
-        let tile = |v: &View, group: &str| v.window.get_group_lines().iter().map(|l| l.tile).find(|t| t.group == group);
+        let tile = |v: &View, group: &str| group_lines(v).iter().map(|l| l.tile).find(|t| t.group == group);
         of_group(s, &v, "Armalyte", "Remember");
         s.until("GameBase's", || tile(&v, "Remember").is_some_and(|t| t.has_image && is_red(&t.image)));
         of_group(s, &v, "Armalyte", "Triad");
@@ -206,7 +206,7 @@ fn choosing_the_folder_adds_pages_and_removing_it_takes_them_away() {
         v.use_gamebase(&w.at("GB"));
         assert!(v.window.get_gamebase_used());
         let key = of_group(s, &v, "Armalyte", "Triad");
-        let tile = |v: &View| v.window.get_group_lines().iter().map(|l| l.tile).find(|t| t.key == key).unwrap();
+        let tile = |v: &View| group_lines(v).iter().map(|l| l.tile).find(|t| t.key == key).unwrap();
         s.until("its picture", || tile(&v).has_image && v.window.get_gamebase_note().is_empty());
         // Choosing it again finds nothing new, and must not look as if it never finishes.
         v.use_gamebase(&w.at("GB"));
@@ -248,7 +248,7 @@ fn a_maker_leads_to_their_games_and_a_related_game_leads_back() {
         v.window.invoke_run_game();
         assert_eq!(running(&v), "crack.d64");
         v.window.invoke_find_maker("John Kemp".into());
-        s.until("what they made", || v.window.get_page() == Page::Group && v.window.get_group_lines().iter().any(|l| l.kind == "Code by Dan Phillips & John Kemp"));
+        s.until("what they made", || v.window.get_page() == Page::Group && group_lines(&v).iter().any(|l| l.kind == "Code by Dan Phillips & John Kemp"));
         // The page and the search before it are still there.
         v.window.invoke_back();
         assert_eq!((v.window.get_page(), v.window.get_game().name.as_str(), v.window.get_shelf_search().as_str()), (Page::Game, "Armalyte", "Armalyte"));
@@ -441,7 +441,7 @@ fn two_games_with_one_title_from_one_year_are_both_in_its_list_and_run_as_themse
         v.window.invoke_make_old(1985);
         s.until("a disk", || v.window.get_page() == Page::Mixed && v.window.get_old_year() == 1985);
         v.window.invoke_open_box_page();
-        let twins = || v.window.get_group_lines().iter().filter(|l| l.tile.name == "Kung Fu").map(|l| l.tile.key).collect::<Vec<_>>();
+        let twins = || group_lines(&v).iter().filter(|l| l.tile.name == "Kung Fu").map(|l| l.tile.key).collect::<Vec<_>>();
         s.until("both", || twins().len() == 2);
         let mut ran = vec![];
         for key in twins() {
@@ -451,6 +451,53 @@ fn two_games_with_one_title_from_one_year_are_both_in_its_list_and_run_as_themse
         }
         ran.sort();
         assert_eq!(ran, ["kungfu1.d64", "kungfu2.t64"]);
+        v.close();
+    })
+}
+
+#[test]
+fn a_list_stays_where_it_was_while_something_in_it_is_looked_at() {
+    on_stage(|s| {
+        let w = with_games(true);
+        fs::write(w.at("home/.assembly64/persistent/artifacts.json"), r#"[{"name":"CSDB-games","absoluteInstallationPath":"Games"},{"name":"GAMEBase-games","absoluteInstallationPath":"GB64"},{"name":"CSDB-demos-year","absoluteInstallationPath":"Demos"}]"#).unwrap();
+        for n in 0..60 { super::touch(&w.at("lib/Demos"), &format!("1988/Crew {n}/Demo {n}/a.d64")) }
+        let v = w.open(Csdb::default());
+        let lines = || group_lines(&v).iter().collect::<Vec<_>>();
+        s.until("the first disk", || !shown(&v).is_empty());
+        s.until("the games", || { v.window.invoke_open_old(); v.window.invoke_browse_year(1988); s.run(100); lines().iter().any(|l| l.tile.name == "Armalyte") });
+        s.run(1500);
+        let scroll = |by: f32| v.window.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(700.0, 500.0), delta_x: 0.0, delta_y: by });
+        let top = s.picture();
+        for _ in 0..10 { scroll(-120.0); s.run(30) }
+        // The row under the pointer is lit.
+        v.window.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
+        s.run(300);
+        let there = s.picture();
+        assert!(there != top, "it didn't scroll");
+        let game = lines().iter().find(|l| l.tile.name == "Armalyte").unwrap().tile.key.clone();
+        v.window.global::<Do>().invoke_open_game(game);
+        s.until("the page", || v.window.get_page() == Page::Game);
+        s.run(300);
+        v.window.invoke_back();
+        s.run(500);
+        let back = s.picture();
+        assert!(back == there, "a game's page lost its place");
+        v.window.global::<Do>().invoke_open_group("Crew 30".into());
+        s.run(500);
+        v.window.invoke_back();
+        s.run(800);
+        let back = s.picture();
+        assert!(back == there, "a group lost its place");
+        // Two lists deep, from a game's page.
+        let game = lines().iter().find(|l| l.tile.name == "Armalyte").unwrap().tile.key.clone();
+        open(s, &v, &game);
+        v.window.invoke_find_maker("Thalamus".into());
+        s.until("what they made", || v.window.get_page() == Page::Group && lines().len() == 1);
+        v.window.global::<Do>().invoke_open_group("Crew 30".into());
+        s.until("the group's", || lines().iter().any(|l| l.tile.name == "Demo 30"));
+        for page in [Page::Group, Page::Game, Page::Group] { v.window.invoke_back(); assert_eq!(v.window.get_page(), page); s.run(200) }
+        s.run(300);
+        assert!(s.picture() == there, "a maker's games lost its place");
         v.close();
     })
 }

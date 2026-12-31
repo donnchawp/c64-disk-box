@@ -5,6 +5,7 @@ export { Do }
 export struct SetupRow { name: string, about: string, fixed: bool }
 export struct KindRow { kind: string, setup: string }
 export struct FileRow { name: string, disk: int }
+export struct GroupList { id: int, lines: [Line], stamp: int }
 export enum Page { mixed, box, tiles, versions, settings, disks, empty, found, group, competitions, old, show, game }
 
 component Chip inherits Rectangle {
@@ -94,11 +95,12 @@ export component App inherits Window {
     in property <string> found-summary;
     in property <int> found-kind;
     in property <int> found-stamp;
-    in property <[Line]> group-lines;
+    /// Each list that can be gone back to stays where it was.
+    in property <[GroupList]> group-lists;
+    in property <int> group-list;
     in property <string> group-heading;
     in property <string> group-summary;
     in property <int> group-kind;
-    in property <int> group-stamp;
     in property <[Line]> year-lines;
     in property <string> year-summary;
     in property <int> year;
@@ -133,6 +135,7 @@ export component App inherits Window {
     in property <string> library-place;
     in property <string> vice-place;
     in property <string> our-place;
+    in property <bool> slow-drawing;
     in property <bool> moving;
     in property <string> missing;
     callback hide-missing();
@@ -202,6 +205,7 @@ export component App inherits Window {
     callback stay();
     callback set-show-time(string);
     callback make-old(int);
+    callback browse-year(int);
     callback surprise();
     callback set-year(int);
     callback back();
@@ -383,7 +387,7 @@ export component App inherits Window {
                         if !group-only-games: Kinds { kinds: kinds; kind: group-kind; pick(i) => { root.set-group-kind(i); } }
                         Plain { text: group-summary; }
                     }
-                    Lines { lines: group-lines; stamp: group-stamp; }
+                    Rectangle { for l in group-lists: Lines { visible: l.id == group-list; lines: l.lines; stamp: l.stamp; } }
                 }
                 VerticalLayout {
                     visible: page == Page.competitions; width: 100%; height: 100%;
@@ -410,6 +414,7 @@ export component App inherits Window {
                             spacing: 8px; alignment: start;
                             ComboBox { width: 96px; model: old-years; current-value <=> root.old-year-text; }
                             Btn { enabled: !busy && old-years.length > 0; text: busy ? "Making a disk…" : "Make me a disk"; clicked => { root.make-old(root.old-year-text.to-float()); } }
+                            Btn { strong: false; enabled: old-years.length > 0; text: "Browse"; clicked => { root.browse-year(root.old-year-text.to-float()); } }
                             Btn { strong: false; enabled: !busy && old-years.length > 0; text: "Surprise me"; clicked => { root.surprise(); } }
                         }
                         if old-summary != "": Plain { text: old-summary; }
@@ -516,6 +521,9 @@ export component App inherits Window {
                         Plain { text: "If you have the GameBase64 collection, choose the folder with its .sqlitedb file in it. Click the name of a game to see its screenshots, covers, adverts, manual and notes. This app never changes that folder."; }
                         HorizontalLayout { spacing: 12px; Text { width: 100px; text: "Folder"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: gamebase-place; horizontal-stretch: 1; vertical-alignment: center; } if gamebase-used: Btn { strong: false; text: "Remove"; clicked => { root.remove-gamebase(); } } Btn { strong: false; text: gamebase-used ? "Change…" : "Choose folder…"; clicked => { root.choose-gamebase(); } } }
                         if gamebase-note != "": Plain { text: gamebase-note; }
+                        if slow-drawing: Rectangle { height: 6px; }
+                        if slow-drawing: Head2 { text: "Drawing"; }
+                        if slow-drawing: Plain { text: "This app is drawn without OpenGL, because that didn't work on this computer or was turned off. Everything works, but scrolling may be less smooth. Newer drivers for your graphics card may help."; }
                         Rectangle { height: 6px; }
                         Head2 { text: "About"; }
                         Plain { text: "Everything in your library comes from Assembly64, which is free. If you enjoy it, please support the people who make it."; }

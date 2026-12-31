@@ -1,8 +1,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use anyhow::{Context, Result};
-use c64_disk_box::{csdb::Web, place, view};
+use c64_disk_box::{csdb::Web, drawing::{Drawing, CHOICE, PROCESSOR}, place, view};
 use slint::ComponentHandle;
-use std::time::Duration;
+use std::{process::Command, time::Duration};
+
+/// CSDb and Assembly64's server ask for one request at a time with a pause between.
+const PAUSE: Duration = Duration::from_secs(1);
 
 fn main() -> Result<()> {
     let done = run();
@@ -11,16 +14,24 @@ fn main() -> Result<()> {
 }
 
 fn run() -> Result<()> {
+    let drawing = Drawing::new(std::env::args().skip(1), std::env::var_os(CHOICE).is_some());
+    if drawing.slow {
+        std::env::set_var(CHOICE, PROCESSOR);
+        // The app that started this one may have just asked for something.
+        std::thread::sleep(PAUSE)
+    }
     let home = dirs::home_dir().context("no home folder")?;
     let place = place::find(&home)?;
     if let Some(d) = dirs::data_dir() { place::adopt(&d.join("c64-discs"), &place)? }
-    // CSDb asks for one request at a time with a pause between.
-    let v = view::open(&home, place, Web::default(), Duration::from_secs(1))?;
+    let v = view::open(&home, place, Web::default(), PAUSE)?;
     // Once the window system is up, or it would put its own icon back.
     #[cfg(target_os = "macos")]
     if !packaged() { slint::Timer::single_shot(Duration::ZERO, dock_icon) }
-    v.window.run()?;
+    let done = v.window.run();
     v.close();
+    let (Err(e), Some(slowly)) = (&done, drawing.next()) else { return Ok(done?) };
+    // Slint can only be set up once in a program, so this takes a new one.
+    std::env::current_exe().and_then(|app| Command::new(app).arg(slowly).spawn()).with_context(|| e.to_string())?;
     Ok(())
 }
 
