@@ -1428,8 +1428,10 @@ impl View {
         *self.waiting.borrow_mut() = None;
         self.window.set_on_ultimate(false);
         let old = self.running.borrow_mut().take().map(|r| r.player);
-        if let Some(Player::Ultimate(u)) = &old {
-            let u = u.clone();
+        let show = self.show.borrow_mut().take();
+        // The first intro of a show may still be on its way there.
+        let there = match &old { Some(Player::Ultimate(u)) => Some(u.clone()), _ => show.as_ref().and_then(|s| s.on.clone()) };
+        if let Some(u) = there {
             // It may still be busy sending.
             u.give_up();
             self.send_errand(move || u.stop(), |v, done| if let Err(t) = done {
@@ -1439,7 +1441,7 @@ impl View {
         }
         // Waits for VICE, so that its disks are complete before they are used again.
         drop(old);
-        if self.show.borrow_mut().take().is_some() { self.draw_show() }
+        if show.is_some() { self.draw_show() }
         self.say("");
         if let Err(e) = saves::settle(&self.store, &self.place.borrow()) { self.say(&e.to_string()) }
     }

@@ -103,8 +103,9 @@ impl Ultimate {
     }
     /// Has `start` go no further. It still has to be stopped.
     pub fn give_up(&self) { self.given_up.store(true, SeqCst) }
+    pub fn given_up(&self) -> bool { self.given_up.load(SeqCst) }
     fn run(&self, file: &Path) -> Done {
-        if self.given_up.load(SeqCst) { return Err(Trouble::Lost) }
+        if self.given_up() { return Err(Trouble::Lost) }
         match extension(file).as_str() {
             "prg" => self.send("runners:run_prg", file),
             // It is written over the one in use, which may be from before the app was opened.
@@ -150,7 +151,7 @@ impl Ultimate {
     fn fill(&self, image: &[u8], filled: &dyn Fn(usize)) -> Done {
         const PART: usize = 32 * 1024;
         let Some((size, name)) = SIZES.iter().enumerate().map(|(i, name)| ((128 * 1024) << i, name)).find(|s| s.0 >= image.len()) else { return Err(Trouble::Refused) };
-        if self.given_up.load(SeqCst) { return Err(Trouble::Lost) }
+        if self.given_up() { return Err(Trouble::Lost) }
         // What is running could be using it.
         self.reboot()?;
         #[derive(Deserialize)]
@@ -161,7 +162,7 @@ impl Ultimate {
         self.expand("Enabled", name)?;
         let mut s = self.port()?;
         for at in (0..size).step_by(PART) {
-            if self.given_up.load(SeqCst) { return Err(Trouble::Lost) }
+            if self.given_up() { return Err(Trouble::Lost) }
             let mut part = (at as u32).to_le_bytes()[..3].to_vec();
             part.extend(image.iter().skip(at).take(PART));
             // It still has what was there before.

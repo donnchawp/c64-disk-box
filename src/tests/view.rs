@@ -1267,6 +1267,86 @@ fn running_something_else_ends_the_show() {
     })
 }
 
+#[cfg(unix)]
+fn at_the_show_on(s: &Stage, w: &World, a: &crate::ultimate::Address, seconds: u64) -> Rc<View> {
+    crate::ultimate::save(&w.store(), Some(a)).unwrap();
+    crate::vice::choose_for_kind(&w.store(), crate::model::Kind::Intro, "Ultimate 64").unwrap();
+    at_the_show(s, w, seconds)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_show_goes_on_by_itself_on_the_ultimate_until_stop() {
+    on_stage(|s| {
+        let (w, m) = (World::new(), Pretend::default().on());
+        let v = at_the_show_on(s, &w, &m.address, 1);
+        v.window.invoke_play_show();
+        s.until("three intros", || watched(&v).len() == 3);
+        let sent: Vec<String> = m.did().into_iter().map(|d| { assert_eq!(d.0, "POST runners:run_prg"); String::from_utf8(d.1).unwrap() }).collect();
+        // What it runs is what the page says, oldest first here.
+        assert_eq!(sent, watched(&v).iter().rev().map(|n| n.replace('i', "intro ").replace(".prg", "")).collect::<Vec<_>>());
+        v.window.invoke_close_vice();
+        s.run(1500);
+        assert_eq!((m.told().len(), m.told().last().unwrap().as_str()), (4, "PUT machine:reboot"));
+        assert!(!v.window.get_showing() && !v.window.get_playing() && said_to_vice(&w, "started") == 0);
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_show_the_ultimate_cannot_start_runs_in_one_vice_and_says_why() {
+    on_stage(|s| {
+        let w = World::new();
+        let v = at_the_show_on(s, &w, &super::ultimate::nobody(), 1);
+        v.window.invoke_play_show();
+        s.until("two intros", || watched(&v).len() == 2);
+        assert_eq!((said_to_vice(&w, "started"), said_to_vice(&w, "autostart")), (1, 1));
+        assert!(v.window.get_status().contains("isn't answering"), "{}", v.window.get_status());
+        v.close();
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_show_stopped_while_its_first_intro_is_on_its_way_leaves_nothing_running() {
+    on_stage(|s| {
+        let (w, m) = (World::new(), Pretend { slow: 400, ..Default::default() }.on());
+        let v = at_the_show_on(s, &w, &m.address, 60);
+        v.window.invoke_play_show();
+        // After it was found, and before the intro was taken.
+        s.run(600);
+        assert!(watched(&v).is_empty() && v.window.get_showing());
+        v.window.invoke_close_vice();
+        s.run(1500);
+        assert_eq!(m.told().last().map(String::as_str), Some("PUT machine:reboot"));
+        assert!(!v.window.get_showing() && watched(&v).is_empty());
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_show_ends_if_the_ultimate_goes_away_but_not_if_it_is_soon_back() {
+    on_stage(|s| {
+        use std::sync::atomic::Ordering::SeqCst;
+        let off = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (w, m) = (World::new(), Pretend { off: off.clone(), ..Default::default() }.on());
+        let v = at_the_show_on(s, &w, &m.address, 60);
+        v.window.invoke_play_show();
+        s.until("an intro", || watched(&v).len() == 1);
+        off.store(true, SeqCst);
+        v.window.invoke_next_intro();
+        s.run(1200);
+        off.store(false, SeqCst);
+        s.until("the next", || watched(&v).len() == 2);
+        off.store(true, SeqCst);
+        v.window.invoke_next_intro();
+        s.run(9000);
+        s.until("the end", || !v.window.get_showing());
+        assert!(v.window.get_status().contains("stopped answering"), "{}", v.window.get_status());
+        assert_eq!(said_to_vice(&w, "started"), 0);
+    })
+}
+
 #[test]
 fn closing_vices_window_ends_the_show() {
     on_stage(|s| {

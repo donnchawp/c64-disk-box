@@ -102,7 +102,14 @@ On Donncha's Ultimate 64 with firmware 3.14d, using a script that has since been
 1. **Hardware test,** with a throwaway script. Done, and nothing had to be dropped.
 2. **First version:** Settings, the fallback, PRG, CRT, SID, D64 and swapping sides.
 3. **Then:** the other disk types and `.reu` files. Done, except that G64 has only been tried in VICE.
-4. **Then:** the intro show, which falls back only when it starts.
+4. **Then:** the intro show, which falls back only when it starts. Done, and tried on the real machine: a few minutes of it, Next, Stay, Stop, and the Ultimate switched off during and before a show.
+
+## The intro show
+
+- It runs there when Ultimate 64 is the setup for intros. Next, Stay and the times work as in VICE, and Stop reboots the C64.
+- Each intro is sent to `run_prg`, which resets the C64 first, so one that has crashed can't hold up the next. The answer comes once it is loaded, and its time starts then.
+- If the Ultimate isn't there when Play is clicked, the whole show runs in VICE and the bar says why.
+- If it stops answering later, the app keeps trying for ten seconds. Then the show ends and says why. VICE doesn't take over, because an intro may still be running on the Ultimate *(my call)*.
 
 The script is deleted when the first version is finished.
 
