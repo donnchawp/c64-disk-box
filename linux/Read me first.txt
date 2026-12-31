@@ -1,6 +1,6 @@
 C64 Disk Box
 
-This is a first try on Linux. It has only been used on a Mac until now, so please say what breaks.
+I mostly use this on a Mac, but it has run a demo on one Linux PC. Please say what breaks.
 
 You need a 64-bit Intel or AMD PC, Assembly64 with some collections installed, and the latest version of VICE.
 
