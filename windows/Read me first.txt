@@ -1,6 +1,6 @@
 C64 Disk Box
 
-This is a first try on Windows. It has only been used on a Mac until now, so please say what breaks.
+I haven't tried this on a real Windows PC yet. It opened in CrossOver on my Mac, but VICE wouldn't run there, so please say what breaks.
 
 You need Assembly64, with some collections installed, and the latest version of VICE (GTK3, 64-bit).
 
