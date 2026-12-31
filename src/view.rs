@@ -1066,8 +1066,9 @@ impl View {
         let empty = |r: &Release| self.store.get::<bool>("empty", &r.key).unwrap_or(false);
         let name = d.image_url.clone().or_else(|| self.store.get("picture", &self.number(r)?.to_string())).and_then(|u| screenshot_name(&u));
         let image = name.and_then(|n| self.picture(&n));
+        let format = self.store.get::<String>("format", &r.key);
         // Pages stay alive behind the one on show, but only that one may ask. An empty folder may have been filled since.
-        if self.window.get_page() == page && (image.is_none() || self.store.get::<bool>("empty", &r.key) != Some(false)) { self.want(r) }
+        if self.window.get_page() == page && (image.is_none() || format.is_none() || self.store.get::<bool>("empty", &r.key) != Some(false)) { self.want(r) }
         let key = if many { format!("{VERSIONS}{}", r.key) } else { r.key.clone() };
         // On a game's own page there is nothing more to say about its versions.
         let game = if page == Page::Game { None } else { self.match_of(every.unwrap_or(&key), r, many || every.is_some(), known, self.window.get_page() == page) };
@@ -1085,7 +1086,7 @@ impl View {
             key: key.into(),
             name: r.name.as_str().into(), kind: r.kind.one().into(), group: r.group.as_str().into(),
             date: d.date.map(|d| shelf::pretty(&d)).unwrap_or(year).into(), reason: c.reason.as_str().into(),
-            others: c.others as i32, page: game.is_some(), place: c.place as i32, is_new: c.new, ai: d.ai, empty: c.releases.iter().all(empty), lacks: lacks.into(), versions: c.releases.len() as i32, note: note.into(), on_csdb: self.number(r).is_some(),
+            others: c.others as i32, page: game.is_some(), place: c.place as i32, is_new: c.new, ai: d.ai, empty: c.releases.iter().all(empty), lacks: lacks.into(), format: format.unwrap_or_default().into(), versions: c.releases.len() as i32, note: note.into(), on_csdb: self.number(r).is_some(),
             starred: self.starred.borrow().contains(&r.key), liked: self.liked.borrow().contains(&r.group),
             has_image: image.is_some(), image: image.unwrap_or_default(),
         }

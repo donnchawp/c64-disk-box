@@ -1,5 +1,5 @@
 //! Finds releases inside the Assembly64 library. Only ever reads.
-use crate::{capture::{day, parse_list, Captured}, model::{Kind, Release}, sides::extension};
+use crate::{capture::{day, parse_list, Captured}, model::{Kind, Release}, sides::{extension, sides}, vice::takes_memory};
 use serde::Deserialize;
 use std::{collections::{BTreeMap, HashMap, HashSet}, fs, path::{Component, Path, PathBuf}, time::{Duration, SystemTime}};
 
@@ -52,6 +52,14 @@ impl Library {
         // A tune is best in the SID player, even when it also comes as a program.
         if r.kind == Kind::Music { files.sort_by_key(|f| extension(f) != "sid") }
         files
+    }
+
+    /// What runs first, such as "D64", or "PRG + REU" if it needs a memory image too.
+    pub fn format(&self, r: &Release) -> String {
+        let files = self.files(r);
+        let Some(first) = sides(&files, &r.name).first().or(files.first()).cloned() else { return String::new() };
+        let more = if takes_memory(&first) && !self.memory(r, Some(&first)).is_empty() { " + REU" } else { "" };
+        format!("{}{more}", extension(&first).to_uppercase())
     }
 
     /// Images of a memory expansion. They are data for a program, the likeliest for this one first: beside it, then named most like it.

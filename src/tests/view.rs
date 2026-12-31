@@ -857,6 +857,18 @@ fn a_release_with_only_a_memory_image_says_its_program_is_missing() {
 }
 
 #[test]
+fn a_release_says_which_format_it_is_even_if_it_was_checked_before_that_was_noted() {
+    on_stage(|s| {
+        let w = with_competitions();
+        w.store().put("empty", "CSDB-music-year-party-group|2026/Zoo 2026/C64 Music/01. Group1", &false).unwrap();
+        let v = at_competitions(s, &w);
+        click(&v, "Zoo 2026");
+        let format = |n: &str| v.window.get_tile_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).find(|t| t.name == n).map(|t| t.format.to_string());
+        s.until("the format", || format("Group1").as_deref() == Some("D64"));
+    })
+}
+
+#[test]
 fn adding_a_csdb_link_brings_a_competitions_titles_and_pictures() {
     on_stage(|s| {
         let w = with_competitions();
