@@ -353,3 +353,61 @@ fn a_memory_expansion_saved_with_the_default_settings_is_only_for_the_run_that_n
     // Someone's own settings may have one on purpose.
     for s in [Setup { config: Some("/my/config".into()), ..Default::default() }, Setup { own: true, ..Default::default() }] { assert!(!has(&with(s, None), &["+reu"])) }
 }
+
+fn with_an_ultimate() -> (tempfile::TempDir, crate::store::Store) {
+    let d = tempfile::tempdir().unwrap();
+    let s = crate::store::Store::open(&d.path().join("t.db")).unwrap();
+    crate::ultimate::save(&s, Some(&super::ultimate::nobody())).unwrap();
+    (d, s)
+}
+
+#[test]
+fn the_ultimate_is_a_choice_only_while_it_has_an_address() {
+    use crate::model::Kind;
+    let (_d, s) = with_an_ultimate();
+    let demo = || setup_for(&s, "42", Kind::Demo, Path::new("a.d64"));
+    choose_for_kind(&s, Kind::Demo, "Ultimate 64").unwrap();
+    assert!(demo().ultimate);
+    crate::ultimate::save(&s, None).unwrap();
+    assert_eq!((demo().name.as_str(), demo().ultimate), ("Standard C64", false));
+    // Its name is kept for it, or adding an address later would hide the user's setup.
+    assert!(add_setup(&s, &Setup { name: "ultimate 64".into(), ..Default::default() }).is_err());
+}
+
+#[test]
+fn vice_uses_the_setup_for_the_kind_when_the_ultimate_cannot() {
+    use crate::model::Kind;
+    let (_d, s) = with_an_ultimate();
+    let name = |file| instead(&s, Kind::Demo, Path::new(file)).name;
+    choose_for_release(&s, "42", "Ultimate 64").unwrap();
+    choose_for_kind(&s, Kind::Demo, "My VICE").unwrap();
+    assert_eq!([name("a.d64"), name("a.tap")], ["My VICE", "Standard C64"]);
+    choose_for_kind(&s, Kind::Demo, "Ultimate 64").unwrap();
+    assert_eq!(name("a.d64"), "Standard C64");
+}
+
+#[test]
+fn setups_from_an_older_version_still_load() {
+    let (_d, s) = with_an_ultimate();
+    s.put("setup", "Action Replay", &serde_json::json!({"name": "Action Replay", "config": null, "cartridge": "/ar.crt", "own": false})).unwrap();
+    assert!(setups(&s).iter().any(|x| x.name == "Action Replay" && x.cartridge.is_some()));
+}
+
+#[test]
+fn the_setup_chosen_to_replace_the_ultimate_is_used() {
+    use crate::model::Kind;
+    let (_d, s) = with_an_ultimate();
+    let name = |kind, file| instead(&s, kind, Path::new(file)).name;
+    for k in [Kind::Demo, Kind::Game] { choose_for_kind(&s, k, "Ultimate 64").unwrap() }
+    choose_for_tapes(&s, "Ultimate 64").unwrap();
+    add_setup(&s, &Setup { name: "Action Replay".into(), ..Default::default() }).unwrap();
+    choose_instead(&s, "Action Replay").unwrap();
+    assert_eq!(name(Kind::Demo, "a.d64"), "Action Replay");
+    // It may have a fast disk ROM, which can't load tapes.
+    assert_eq!(name(Kind::Demo, "a.tap"), "Standard C64");
+    // A kind that has a VICE setup keeps to it.
+    choose_for_kind(&s, Kind::Game, "My VICE").unwrap();
+    assert_eq!(name(Kind::Game, "a.d64"), "My VICE");
+    remove_setup(&s, "Action Replay").unwrap();
+    assert_eq!(name(Kind::Demo, "a.d64"), "Standard C64");
+}

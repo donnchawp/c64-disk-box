@@ -120,6 +120,8 @@ export component App inherits Window {
     in property <int> file-index;
     in property <string> setup;
     in property <bool> can-type-run;
+    /// It is running on the Ultimate, or about to.
+    in property <bool> on-ultimate;
     in property <bool> can-fix;
     in property <string> file-name;
     in property <[string]> memory;
@@ -142,6 +144,12 @@ export component App inherits Window {
     in property <string> new-config;
     in property <string> new-cartridge;
     in property <string> settings-message;
+    in property <string> ultimate-address;
+    in property <string> ultimate-password;
+    in property <string> ultimate-message;
+    /// The setups that are VICE's, and the one that replaces the Ultimate.
+    in property <[string]> vice-setups;
+    in property <string> instead;
     in property <[FileRow]> disk-files;
 
     // GameBase64, if it is used, and what to say about it in Settings.
@@ -220,6 +228,9 @@ export component App inherits Window {
     callback play-setup(string);
     callback type-run();
     callback close-vice();
+    callback save-ultimate(string, string);
+    callback find-ultimate();
+    callback choose-instead(string);
     callback fix-disks();
     callback toggle-disk(int);
     callback save-disks(bool);
@@ -491,7 +502,7 @@ export component App inherits Window {
                             Text { width: 100px; text: k.kind; color: C.ink; font-size: 14px; vertical-alignment: center; }
                             ComboBox { width: 260px; model: Do.setups; current-value: k.setup; selected(v) => { root.kind-setup(k.kind, v); } }
                         }
-                        Plain { text: "Tapes are .t64 and .tap files, in any kind of release. Some fast disk ROMs can't load them. Tunes play in VICE's own SID player."; }
+                        Plain { text: "Tapes are .t64 and .tap files, in any kind of release. Some fast disk ROMs can't load them. VICE plays tunes in its own SID player."; }
                         Rectangle { height: 6px; }
                         Head2 { text: "VICE setups"; }
                         for s in setup-rows: HorizontalLayout {
@@ -509,6 +520,24 @@ export component App inherits Window {
                         }
                         Plain { text: "Without a config file, a setup starts from a standard C64. If a cartridge shows a menu when it starts, use a version of it that skips the menu."; }
                         if settings-message != "": Text { text: settings-message; color: #a02c3c; font-size: 14px; }
+                        Rectangle { height: 6px; }
+                        Head2 { text: "Ultimate 64"; }
+                        Plain { text: "If you have an Ultimate 64 on your network, programs, cartridges, tunes and .d64 disks can run on it. Save its address, then choose it above or beside Run. If it isn't on, or can't run something, VICE is used instead."; }
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            ultimate := LineEdit { width: 200px; text: root.ultimate-address; property <string> known: root.ultimate-address; changed known => { self.text = known; } placeholder-text: "Address"; }
+                            secret := LineEdit { width: 200px; input-type: password; text: root.ultimate-password; property <string> known: root.ultimate-password; changed known => { self.text = known; } placeholder-text: "Password, if it has one"; }
+                            Btn { text: "Save"; clicked => { root.save-ultimate(ultimate.text, secret.text); } }
+                            Btn { strong: false; text: "Find it"; clicked => { root.find-ultimate(); } }
+                        }
+                        if ultimate-message != "": Text { text: ultimate-message; color: C.blue; font-size: 14px; wrap: word-wrap; }
+                        if root.ultimate-address != "" && vice-setups.length > 0: HorizontalLayout {
+                            spacing: 12px; alignment: start;
+                            Text { text: "When it can't be used, run in"; color: C.ink; font-size: 14px; vertical-alignment: center; }
+                            for chosen in [root.instead]: ComboBox { width: 260px; model: vice-setups; current-value: chosen; selected(v) => { root.choose-instead(v); } }
+                        }
+                        if root.ultimate-address != "" && vice-setups.length > 0: Plain { text: "This is for kinds that are set to Ultimate 64 above. Any other kind keeps its own setup, and tapes run in Standard C64 if they have none."; }
+                        Plain { text: "The password is kept with your other settings, and isn't encrypted. Saves made on the Ultimate aren't kept."; }
                         Rectangle { height: 6px; }
                         Head2 { text: "Where things are"; }
                         if settings-message != "": Text { text: settings-message; color: C.blue; font-size: 14px; }
@@ -550,7 +579,7 @@ export component App inherits Window {
                     if playing && can-fix: VerticalLayout { alignment: center; Chip { text: "Fix disks"; clicked => { root.fix-disks(); } } }
                     if playing && setup != "": VerticalLayout { alignment: center; BarMenu { width: 150px; items: Do.setups; current: setup; chosen(i) => { root.play-setup(Do.setups[i]); } } }
                     if showing: VerticalLayout { alignment: center; Chip { text: "Next"; clicked => { root.next-intro(); } } }
-                    VerticalLayout { alignment: center; Chip { text: showing ? "Stop" : playing ? "Close VICE" : "OK"; clicked => { root.close-vice(); } } }
+                    VerticalLayout { alignment: center; Chip { text: showing || on-ultimate ? "Stop" : playing ? "Close VICE" : "OK"; clicked => { root.close-vice(); } } }
                 }
             }
         }

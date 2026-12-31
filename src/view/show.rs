@@ -108,10 +108,10 @@ impl View {
         let (r, again) = match next { Ok(n) => n, Err(e) => return self.end_show(&e.to_string()) };
         if self.port.load(Ordering::SeqCst) == 0 {
             let Some(bin) = self.vice.borrow().clone() else { return self.end_show("") };
-            let setup = vice::setup_for(&self.store, "", Kind::Intro, program);
+            let setup = vice::instead(&self.store, Kind::Intro, program);
             let vice = match Vice::start_show(&bin, &setup, program, &self.place.borrow().vice()) { Ok(v) => v, Err(e) => return self.end_show(&e.to_string()) };
             self.port.store(vice.port, Ordering::SeqCst);
-            *self.running.borrow_mut() = Some(Running { release: r.clone(), vice: Some(vice), files: vec![program.into()], disks: vec![], index: 0, memory: vec![], started: Instant::now() });
+            *self.running.borrow_mut() = Some(Running { release: r.clone(), player: Player::Vice(vice), files: vec![program.into()], disks: vec![], index: 0, memory: vec![], started: Instant::now() });
         }
         if again { let _ = self.store.clear(intros::SHOWN); }
         let _ = self.store.put(intros::SHOWN, &r.key, &true);

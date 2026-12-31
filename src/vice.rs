@@ -1,12 +1,13 @@
 //! Starts VICE with a chosen setup, and talks to it while it runs.
-use crate::{model::Kind, sides::{extension, is_tape}, store::Store};
+use crate::{model::Kind, sides::{extension, is_tape}, store::Store, ultimate};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
 use std::{collections::hash_map::RandomState, ffi::OsString, hash::{BuildHasher, Hasher}, fs, io::{Read, Write}, net::{TcpListener, TcpStream}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{atomic::{AtomicI32, Ordering}, Arc, LazyLock, Mutex, MutexGuard}, time::{Duration, Instant}};
 
-/// A way of running VICE.
+/// A way of running VICE, or the Ultimate.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Setup {
     pub name: String,
     /// Replaces the saved VICE settings. Without one, a standard C64 is used.
@@ -14,32 +15,54 @@ pub struct Setup {
     pub cartridge: Option<PathBuf>,
     /// Use VICE exactly as the user has saved it.
     pub own: bool,
+    /// Not VICE at all, but the user's Ultimate 64. Older versions of the app saved setups without this.
+    pub ultimate: bool,
 }
+
 
 const OWN: &str = "My VICE";
 const STOCK: &str = "Standard C64";
+const ULTIMATE: &str = "Ultimate 64";
 /// Tapes have their own choice, because some disk ROMs leave out the tape loader.
 pub const TAPES: &str = "Tapes";
 
-/// The two that always exist, then the user's own.
+/// The two that always exist, the Ultimate if there is one, then the user's own.
 pub fn setups(s: &Store) -> Vec<Setup> {
     let mut all = vec![Setup { name: STOCK.into(), ..Default::default() }, Setup { name: OWN.into(), own: true, ..Default::default() }];
+    if ultimate::saved(s).is_some() { all.push(Setup { name: ULTIMATE.into(), ultimate: true, ..Default::default() }) }
     all.extend(s.all::<Setup>("setup").into_iter().map(|x| x.1));
     all
 }
 pub fn add_setup(s: &Store, new: &Setup) -> Result<()> {
     if new.name.trim().is_empty() { bail!("Give the setup a name") }
-    if setups(s).iter().any(|x| x.name.eq_ignore_ascii_case(&new.name)) { bail!("There is already a setup called {}", new.name) }
+    if setups(s).iter().any(|x| x.name.eq_ignore_ascii_case(&new.name)) || new.name.eq_ignore_ascii_case(ULTIMATE) { bail!("There is already a setup called {}", new.name) }
     s.put("setup", &new.name, new)
 }
 pub fn remove_setup(s: &Store, name: &str) -> Result<()> { s.remove("setup", name) }
 pub fn choose_for_kind(s: &Store, kind: Kind, name: &str) -> Result<()> { s.put("kind setup", kind.label(), &name) }
 pub fn choose_for_tapes(s: &Store, name: &str) -> Result<()> { s.put("kind setup", TAPES, &name) }
+/// For what is set to run on the Ultimate, when it can't.
+pub fn choose_instead(s: &Store, name: &str) -> Result<()> { s.put("kind setup", ULTIMATE, &name) }
 pub fn choose_for_release(s: &Store, key: &str, name: &str) -> Result<()> { s.put("release setup", key, &name) }
 
 /// The release's own choice, or the one for tapes or its kind, or a standard C64.
-pub fn setup_for(s: &Store, key: &str, kind: Kind, file: &Path) -> Setup {
+pub fn setup_for(s: &Store, key: &str, kind: Kind, file: &Path) -> Setup { choose(s, key, kind, file, setups(s)) }
+/// What VICE uses when the Ultimate was chosen but can't be used: the one for the kind, or if that is the Ultimate too, the one chosen for this. That one may not load tapes.
+pub fn instead(s: &Store, kind: Kind, file: &Path) -> Setup {
+    let mut all: Vec<Setup> = setups(s).into_iter().filter(|x| !x.ultimate).collect();
+    // The first is used if nothing else was chosen.
+    if !is_tape(file) { if let Some(i) = all.iter().position(|x| x.name == replacement(s).name) { all.swap(0, i) } }
+    choose(s, "", kind, file, all)
+}
+/// Whether any kind or release is set to run on the Ultimate.
+pub fn wants_ultimate(s: &Store) -> bool { ["kind setup", "release setup"].iter().any(|space| s.all::<String>(space).iter().any(|x| x.1 == ULTIMATE)) }
+/// The setup chosen to replace the Ultimate, or a standard C64.
+pub fn replacement(s: &Store) -> Setup {
     let all = setups(s);
+    let name = s.get::<String>("kind setup", ULTIMATE);
+    all.iter().find(|x| !x.ultimate && Some(&x.name) == name.as_ref()).unwrap_or(&all[0]).clone()
+}
+fn choose(s: &Store, key: &str, kind: Kind, file: &Path, all: Vec<Setup>) -> Setup {
     let kind = if is_tape(file) { TAPES } else { kind.label() };
     [("release setup", key), ("kind setup", kind)].iter().filter_map(|(space, k)| s.get::<String>(space, k))
         .find_map(|n| all.iter().find(|x| x.name == n).cloned()).unwrap_or_else(|| all[0].clone())

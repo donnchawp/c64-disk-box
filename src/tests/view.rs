@@ -1,4 +1,5 @@
 //! Drives the real window code without a screen.
+use super::ultimate::Pretend;
 use crate::{csdb::{set_contact, Fetch}, discs::Disc, place::Place, shelf::Kept, store::Store, view::{self, Do, Page, View}};
 use anyhow::Result;
 use slint::{platform::{software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel}, EventLoopProxy, Platform, WindowAdapter}, ComponentHandle, EventLoopError, Model, PhysicalSize, PlatformError};
@@ -1341,5 +1342,252 @@ fn a_list_says_what_contains_ai_on_the_picture_or_beside_the_buttons_without_one
         assert!(from >= 252 && to < 412, "on the picture, not from {from} to {to}");
         assert!(label(false).0 > 900, "beside the buttons");
         v.close();
+    })
+}
+
+/// Everything is set to run on this Ultimate, and VICE writes down that it was started.
+#[cfg(unix)]
+fn for_the_ultimate(w: &World, a: &crate::ultimate::Address) {
+    fs::write(w.at("vice/x64sc"), "#!/bin/sh\necho \"$@\" >> \"$0.log\"\nexec sleep 30\n").unwrap();
+    crate::ultimate::save(&w.store(), Some(a)).unwrap();
+    for k in crate::model::Kind::ALL { crate::vice::choose_for_kind(&w.store(), k, "Ultimate 64").unwrap() }
+}
+#[cfg(unix)]
+fn in_vice(w: &World) -> usize { fs::read_to_string(w.at("vice/x64sc.log")).unwrap_or_default().lines().count() }
+#[cfg(unix)]
+fn run_first(s: &Stage, w: &World) -> Rc<View> {
+    let v = w.open(Csdb::default());
+    s.until("first disk", || !shown(&v).is_empty());
+    v.window.global::<Do>().invoke_run(shown(&v)[0].as_str().into());
+    v
+}
+
+#[cfg(unix)]
+#[test]
+fn a_game_runs_on_the_ultimate_with_its_disks_until_stop() {
+    on_stage(|s| {
+        let (w, m) = (World::new(), Pretend::default().on());
+        for f in walk(&w.at("lib/Games")) { fs::write(&f, f.file_name().unwrap().as_encoded_bytes()).unwrap() }
+        for_the_ultimate(&w, &m.address);
+        let v = run_first(s, &w);
+        s.until("the first side", || m.did() == [("run disk".into(), b"x side1.d64".to_vec())] && v.window.get_status().contains("aren't kept"));
+        assert!(v.window.get_playing() && v.window.get_setup() == "Ultimate 64");
+        v.window.invoke_play_file(1);
+        s.until("the second side", || m.did().len() == 2);
+        assert_eq!(m.did()[1], ("POST drives/a:mount?type=d64".into(), b"x side2.d64".to_vec()));
+        v.window.invoke_close_vice();
+        // A plain reset would start a cartridge again.
+        s.until("the reset", || m.told().last().unwrap() == "PUT machine:reboot");
+        assert!(!v.window.get_playing() && v.window.get_status().is_empty());
+        assert_eq!((m.told().len(), in_vice(&w)), (3, 0));
+        assert!(saves(&w).is_empty());
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn without_an_answer_it_runs_in_vice_and_says_why() {
+    on_stage(|s| {
+        let w = World::new();
+        for_the_ultimate(&w, &super::ultimate::nobody());
+        let v = run_first(s, &w);
+        s.until("VICE", || in_vice(&w) == 1);
+        let bar = v.window.get_status();
+        assert!(bar.contains("isn't answering") && bar.contains("VICE") && v.window.get_playing(), "{bar}");
+        assert_eq!(v.window.get_setup(), "Standard C64");
+        // It is tried again the next time.
+        assert_eq!(v.window.get_kind_rows().iter().find(|k| k.kind == crate::model::Kind::Game.label()).unwrap().setup, "Ultimate 64");
+        // Another setup can be chosen for this.
+        assert_eq!(v.window.get_vice_setups().iter().collect::<Vec<_>>(), ["Standard C64", "My VICE"]);
+        v.window.invoke_choose_instead("My VICE".into());
+        v.window.global::<Do>().invoke_run(shown(&v)[0].as_str().into());
+        s.until("VICE again", || in_vice(&w) == 2);
+        assert_eq!((v.window.get_setup().as_str(), v.window.get_instead().as_str()), ("My VICE", "My VICE"));
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn what_the_ultimate_refuses_runs_in_vice() {
+    on_stage(|s| {
+        let (w, m) = (World::new(), Pretend { refuses: "run_prg", ..Default::default() }.on());
+        for f in walk(&w.at("lib/Games")) { if f.ends_with("extra.d64") { fs::rename(&f, f.with_extension("prg")).unwrap() } else { fs::rename(&f, f.with_extension("d81")).unwrap() } }
+        for_the_ultimate(&w, &m.address);
+        // Known beforehand, so it isn't even asked.
+        let v = run_first(s, &w);
+        s.until("VICE", || in_vice(&w) == 1);
+        assert!(v.window.get_status().contains("can't use this file"), "{}", v.window.get_status());
+        // The program is one that only the Ultimate can say no to.
+        v.window.invoke_play_file(2);
+        s.until("VICE again", || in_vice(&w) == 2);
+        assert!(v.window.get_status().contains("can't use this file") && v.window.get_playing());
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_while_the_ultimate_is_looked_for_starts_nothing() {
+    on_stage(|s| {
+        let (w, m) = (World::new(), Pretend { slow: 300, ..Default::default() }.on());
+        for_the_ultimate(&w, &m.address);
+        let v = run_first(s, &w);
+        assert!(!v.window.get_status().is_empty(), "the bar says that it is looking");
+        v.window.invoke_close_vice();
+        s.run(1000);
+        assert_eq!((m.told().len(), in_vice(&w), v.window.get_status().as_str()), (0, 0, ""));
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn the_ultimate_works_without_vice() {
+    on_stage(|s| {
+        let (w, m) = (World::new(), Pretend::default().on());
+        for_the_ultimate(&w, &m.address);
+        fs::remove_dir_all(w.at("vice")).unwrap();
+        let v = run_first(s, &w);
+        s.until("the disk", || m.told() == ["run disk"]);
+        v.close();
+        s.run(300);
+        // Closing the app doesn't end a demo on another machine.
+        assert_eq!(m.told(), ["run disk"]);
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn vice_stays_shut_if_the_game_may_be_running_on_the_ultimate() {
+    on_stage(|s| {
+        let (w, m) = (World::new(), Pretend { dies: true, ..Default::default() }.on());
+        for_the_ultimate(&w, &m.address);
+        let v = run_first(s, &w);
+        s.until("the news", || v.window.get_status().contains("stopped answering"));
+        s.run(200);
+        assert_eq!((in_vice(&w), v.window.get_playing()), (0, true));
+        // So it can still be stopped.
+        v.window.invoke_close_vice();
+        s.until("the reset", || m.told().last().unwrap() == "PUT machine:reboot");
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn the_reason_for_using_vice_stays_in_the_bar() {
+    on_stage(|s| {
+        // Stopping the one before goes wrong, but that is old news by then.
+        let (w, m) = (World::new(), Pretend { refuses: "reboot", ..Default::default() }.on());
+        for f in walk(&w.at("lib/Games")) { if f.ends_with("extra.d64") { fs::rename(&f, f.with_extension("d81")).unwrap() } }
+        for_the_ultimate(&w, &m.address);
+        let v = run_first(s, &w);
+        s.until("the disk", || v.window.get_status().contains("aren't kept"));
+        v.window.invoke_play_file(2);
+        s.until("VICE", || in_vice(&w) == 1);
+        s.run(300);
+        assert!(v.window.get_status().contains("VICE"), "{}", v.window.get_status());
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn old_saves_set_aside_are_mentioned_even_if_vice_takes_over() {
+    on_stage(|s| {
+        let (w, m) = (World::new(), Pretend::default().on());
+        fs::write(w.at("vice/x64sc"), "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -autostart ] && echo saved >> \"$2\"; shift; done\nexec sleep 30\n").unwrap();
+        let v = run_first(s, &w);
+        s.until("a save", || has_saved(&w));
+        v.window.invoke_close_vice();
+        for f in walk(&w.at("lib/Games")) { fs::write(&f, "newer").unwrap() }
+        // It is there, but can't be sent a disk.
+        for_the_ultimate(&w, &crate::ultimate::Address { dma: super::ultimate::nobody().dma, ..m.address.clone() });
+        v.window.global::<Do>().invoke_run(shown(&v)[0].as_str().into());
+        s.until("VICE", || in_vice(&w) == 1);
+        let bar = v.window.get_status();
+        assert!(bar.contains("DMA service") && bar.contains("set aside"), "{bar}");
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_disk_that_will_not_go_in_is_not_shown_as_in() {
+    on_stage(|s| {
+        let (w, m) = (World::new(), Pretend { refuses: "mount", ..Default::default() }.on());
+        for_the_ultimate(&w, &m.address);
+        let v = run_first(s, &w);
+        s.until("the disk", || v.window.get_status().contains("aren't kept"));
+        v.window.invoke_play_file(1);
+        s.until("the news", || v.window.get_status().contains("Couldn't change the disk"));
+        assert_eq!((v.window.get_file_index(), v.window.get_playing()), (0, true));
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn running_something_else_while_the_ultimate_is_looked_for_starts_only_that() {
+    on_stage(|s| {
+        let (w, m) = (World::new(), Pretend { slow: 200, ..Default::default() }.on());
+        for f in walk(&w.at("lib/Games")) { fs::write(&f, f.strip_prefix(w.at("lib/Games")).unwrap().as_os_str().as_encoded_bytes()).unwrap() }
+        for_the_ultimate(&w, &m.address);
+        let v = run_first(s, &w);
+        v.window.global::<Do>().invoke_run(shown(&v)[1].as_str().into());
+        s.run(1200);
+        let game = format!("Game{}/", shown(&v)[1].trim_start_matches(|c: char| !c.is_ascii_digit()));
+        assert_eq!((m.told(), in_vice(&w)), (vec!["run disk".to_string()], 0));
+        assert!(m.did()[0].1.starts_with(game.as_bytes()), "{game} {}", String::from_utf8_lossy(&m.did()[0].1));
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ultimate_that_is_off_is_not_waited_for_again_and_is_used_once_it_is_back() {
+    on_stage(|s| {
+        let off = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (w, m) = (World::new(), Pretend { off: off.clone(), ..Default::default() }.on());
+        for_the_ultimate(&w, &m.address);
+        let v = run_first(s, &w);
+        s.until("VICE", || in_vice(&w) == 1);
+        let run = || v.window.global::<Do>().invoke_run(shown(&v)[0].as_str().into());
+        run();
+        // At once, and it still says why.
+        assert!(v.window.get_playing() && v.window.get_status().contains("isn't answering"), "{}", v.window.get_status());
+        off.store(false, std::sync::atomic::Ordering::SeqCst);
+        s.until("the Ultimate", || { if m.told().is_empty() { run(); s.run(300) } m.told() == ["run disk"] });
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn saving_the_address_says_if_nothing_is_set_to_use_it() {
+    on_stage(|s| {
+        let w = World::new();
+        let v = w.open(Csdb::default());
+        v.window.invoke_save_ultimate("127.0.0.1".into(), "".into());
+        s.until("the note", || v.window.get_ultimate_message().contains("Nothing is set to run on it"));
+        v.window.invoke_kind_setup("Demos".into(), "Ultimate 64".into());
+        v.window.invoke_save_ultimate("127.0.0.1".into(), "".into());
+        s.until("an answer", || v.window.get_ultimate_message().starts_with("Saved, "));
+        assert!(!v.window.get_ultimate_message().contains("Nothing is set"));
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn removing_the_address_and_saving_it_again_keeps_what_was_set_to_use_it() {
+    on_stage(|s| {
+        let w = World::new();
+        for_the_ultimate(&w, &super::ultimate::nobody());
+        crate::vice::choose_for_kind(&w.store(), crate::model::Kind::Game, "My VICE").unwrap();
+        let v = w.open(Csdb::default());
+        s.until("first disk", || !shown(&v).is_empty());
+        v.window.invoke_open_settings();
+        let save = |host: &str| { v.window.invoke_save_ultimate(host.into(), "".into()); s.until("the answer", || !v.window.get_ultimate_message().contains('…')); s.run(300) };
+        save("127.0.0.1");
+        let (before, rows) = (s.picture(), || v.window.get_kind_rows().iter().map(|k| k.setup.to_string()).collect::<Vec<_>>());
+        let was = rows();
+        save("");
+        assert!(!rows().contains(&"Ultimate 64".to_string()));
+        save("127.0.0.1");
+        assert_eq!(rows(), was);
+        // The menus show it too.
+        assert!(s.picture() == before);
     })
 }

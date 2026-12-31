@@ -203,7 +203,7 @@ export component Screen inherits Rectangle {
     if tile.empty: Rectangle { background: #211d30c0; Text { width: parent.width - 20px; text: tile.lacks; color: white; font-size: 14px; wrap: word-wrap; horizontal-alignment: center; } }
     if t.has-hover && !tile.empty: Rectangle {
         background: #211d30b0;
-        Text { text: tile.versions > 1 ? tile.versions + " versions" : "Run in VICE"; color: white; font-size: 16px; font-weight: 700; }
+        Text { text: tile.versions > 1 ? tile.versions + " versions" : "Run"; color: white; font-size: 16px; font-weight: 700; }
     }
     if tile.ai: AiTag { x: parent.width - self.width - 6px; y: parent.height - self.height - 6px; }
     if tile.kind != "" || tile.versions > 1: Tag { x: 6px; y: parent.height - self.height - 6px; text: tile.kind + (tile.versions > 1 ? (tile.kind != "" ? ", " : "") + tile.versions + " versions" : ""); paper: #dfe3f5; }
