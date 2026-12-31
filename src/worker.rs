@@ -205,15 +205,16 @@ impl<F: Fetch> Keeper<F> {
     /// Runs one CSDb request, if CSDb can be asked just now.
     fn try_csdb<T>(&mut self, ask: impl FnOnce(&mut Csdb<F>, &Store) -> Result<T>) -> Option<T> { ask(&mut self.csdb, &self.store).ok() }
 
-    /// Notes whether Assembly64 has any files for a release, and says whether that has changed.
+    /// Notes whether Assembly64 has any files for a release and their format, and says whether that has changed.
     fn check_files(&mut self, r: &Release) -> bool {
         let empty = !self.has_files(r);
         // With the drive unplugged, everything looks empty.
         let Some(l) = self.library.as_ref().filter(|l| l.connected()) else { return false };
         let data = empty && !l.memory(r, None).is_empty();
+        let format = l.format(r);
         let was = |space| self.store.get::<bool>(space, &r.key);
-        if was("empty") == Some(empty) && was("only data").unwrap_or(false) == data { return false }
-        self.store.put("only data", &r.key, &data).and_then(|_| self.store.put("empty", &r.key, &empty)).is_ok()
+        if was("empty") == Some(empty) && was("only data").unwrap_or(false) == data && self.store.get::<String>("format", &r.key).as_ref() == Some(&format) { return false }
+        self.store.put("format", &r.key, &format).and_then(|_| self.store.put("only data", &r.key, &data)).and_then(|_| self.store.put("empty", &r.key, &empty)).is_ok()
     }
 
     /// Finds the picture and details for a release on screen.

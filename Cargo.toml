@@ -40,3 +40,11 @@ lto = "fat"
 codegen-units = 1
 opt-level = "s"
 strip = true
+
+# For trying changes: the release settings take minutes to build after every one.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false

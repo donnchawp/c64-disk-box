@@ -15,6 +15,7 @@
 	<key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSHumanReadableCopyright</key><string>GPL-3.0-only</string>
+	<key>NSLocalNetworkUsageDescription</key><string>To find your Ultimate 64 and run things on it.</string>
 	<key>NSDocumentsFolderUsageDescription</key><string>Your disks, stars, pictures and saves are kept in a folder in Documents.</string>
 	<key>NSRemovableVolumesUsageDescription</key><string>Your Assembly64 library may be on this drive. It is only ever read.</string>
 	<key>NSNetworkVolumesUsageDescription</key><string>Your Assembly64 library may be on this drive. It is only ever read.</string>

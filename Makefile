@@ -5,8 +5,8 @@ OUT = target/zip/C64 Disk Box
 ZIP = target/C64-Disk-Box-Mac.zip
 help: ## Show this list
 	@grep -E '^[a-z]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
-run: ## Start the app
-	cargo run --release
+run: ## Start the app, built quickly rather than small
+	cargo run --profile quick
 test: ## Run the tests
 	cargo test --lib
 build: ## Build the small release version

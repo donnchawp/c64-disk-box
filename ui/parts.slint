@@ -3,6 +3,8 @@ export struct Tile {
     key: string, name: string, kind: string, group: string, date: string, reason: string,
     place: int, is-new: bool, ai: bool, empty: bool, lacks: string, versions: int, note: string, on-csdb: bool,
     starred: bool, liked: bool, has-image: bool, image: image,
+    // Of the file that runs first, such as D64. Unknown until its folder has been read.
+    format: string,
     // How many versions the library has, on an old disk.
     others: int,
     // Its name opens a page about the game.
@@ -203,10 +205,11 @@ export component Screen inherits Rectangle {
     if tile.empty: Rectangle { background: #211d30c0; Text { width: parent.width - 20px; text: tile.lacks; color: white; font-size: 14px; wrap: word-wrap; horizontal-alignment: center; } }
     if t.has-hover && !tile.empty: Rectangle {
         background: #211d30b0;
-        Text { text: tile.versions > 1 ? tile.versions + " versions" : "Run in VICE"; color: white; font-size: 16px; font-weight: 700; }
+        Text { text: tile.versions > 1 ? tile.versions + " versions" : "Run"; color: white; font-size: 16px; font-weight: 700; }
     }
     if tile.ai: AiTag { x: parent.width - self.width - 6px; y: parent.height - self.height - 6px; }
-    if tile.kind != "" || tile.versions > 1: Tag { x: 6px; y: parent.height - self.height - 6px; text: tile.kind + (tile.versions > 1 ? (tile.kind != "" ? ", " : "") + tile.versions + " versions" : ""); paper: #dfe3f5; }
+    property <string> more: tile.versions > 1 ? tile.versions + " versions" : tile.format;
+    if tile.kind != "" || more != "": Tag { x: 6px; y: parent.height - self.height - 6px; text: tile.kind + (tile.kind != "" && more != "" ? ", " : "") + more; paper: #dfe3f5; }
 }
 
 export component TileView inherits Rectangle {
@@ -289,6 +292,7 @@ export component ItemLine inherits Rectangle {
                 Text { text: line.kind + (tile.group != "" ? ", " : ""); color: C.quiet; font-size: 13px; }
                 if tile.group != "": GroupName { name: tile.group; }
                 if tile.date != "": Text { text: ", " + tile.date; color: C.quiet; font-size: 13px; }
+                if tile.format != "" && tile.versions <= 1: Text { text: ", " + tile.format; color: C.quiet; font-size: 13px; }
             }
             if line.about != "": Text { text: line.about; color: C.quiet; font-size: 13px; overflow: elide; }
             if unseen > 0: Text { text: "and " + unseen + " more games with this name"; color: C.quiet; font-size: 13px; }

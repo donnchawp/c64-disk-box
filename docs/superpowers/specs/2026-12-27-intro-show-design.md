@@ -85,6 +85,8 @@ VICE's monitor has an `autostart` command that resets the C64 and runs another p
 
 The app looks through the group folders in the background, after the library has been read, and keeps the list in the index. Listing all the files took 12 seconds. Finding the identical ones means reading them too, which takes the app 57 seconds in total. It is done again only when an intro collection changes. The show can start as soon as some have been found.
 
+On an Ultimate 64 it works differently: see [its design](2026-12-31-ultimate-design.md#the-intro-show).
+
 ## When things go wrong
 
 - **An intro shows nothing, or crashes:** the show moves on when the time is up. Next skips it sooner.

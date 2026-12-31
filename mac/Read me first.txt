@@ -6,9 +6,11 @@ You need macOS 11 or newer, Assembly64 with some collections installed, and the 
 
 1. Drag "C64 Disk Box" into Applications and open it.
 2. Your Mac will say it can't check the app, because I don't have an Apple developer account. Click Done, open System Settings, go to Privacy & Security, scroll down and click "Open Anyway". You only have to do that once.
-3. It may ask to use your Documents folder, or the drive your library is on. It needs both.
+3. It may ask to use your Documents folder, or the drive your library is on. It needs both. If you have an Ultimate 64 it will ask to use your local network too.
 4. If the app doesn't find VICE, open Settings and choose the VICE folder.
 5. The first time, it reads the names of everything in your library. That can take a few minutes, and you can use the app meanwhile.
+
+If you have an Ultimate 64 on your network, click "Find it" in Settings to run things on that.
 
 Screenshots come from CSDb. They need an e-mail address in Settings, because CSDb asks for one. It is only sent to CSDb.
 

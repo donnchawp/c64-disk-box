@@ -1,5 +1,5 @@
 //! The window: shows what the store knows and passes slow work to the worker.
-use crate::{assembly::{known_number, numbers}, capture::day, intros, csdb::{all_remembered, contact, known_event, linked, page, search_page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, index::{plain, Competition, Found, Group, Item, Made, Query, MOST}, indexer::{self, Reader, Report, Search, Shared, Tell}, library::{self, Library}, model::*, note, party::{competition, Entrant}, place::{self, Place}, saves, shelf::{self, OldDisk, What}, sides::{is_disk, sides}, store::Store, titles::{self, named_by_csdb, place_of, Job, Titled}, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News, Party}};
+use crate::{assembly::{known_number, numbers}, capture::day, intros, csdb::{all_remembered, contact, known_event, linked, page, search_page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, index::{plain, Competition, Found, Group, Item, Made, Query, MOST}, indexer::{self, Reader, Report, Search, Shared, Tell}, library::{self, Library}, model::*, note, party::{competition, Entrant}, place::{self, Place}, saves, shelf::{self, OldDisk, What}, sides::{is_disk, sides}, store::Store, titles::{self, named_by_csdb, place_of, Job, Titled}, ultimate::{self, Address, Trouble, Ultimate}, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News, Party}};
 use anyhow::{Context, Result};
 use slint::{ComponentHandle, Image, Model, ModelNotify, ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, rc::{Rc, Weak}, sync::{atomic::{AtomicU16, AtomicU64, Ordering}, mpsc::{channel, Sender}, Arc, PoisonError}, time::{Duration, Instant, SystemTime}};
@@ -24,13 +24,25 @@ const FAMILY: &str = "family ";
 const SOME: usize = 5;
 /// Competitions with fewer entries are folded away.
 const SMALL: usize = 5;
+/// How often to look whether an Ultimate that was off is back.
+const LOOK_OUT: Duration = Duration::from_secs(5);
+/// What the bar adds when a disk with saves was replaced.
+const NEWER: &str = " (a newer version, so your old saves were set aside)";
 /// Someone still typing isn't looking at the results yet.
 const TYPING: Duration = Duration::from_millis(700);
 
 #[derive(Clone, Default)]
 struct Card { releases: Vec<Release>, reason: String, place: u32, new: bool, /** Of the same game, if it is worth saying. */ others: usize, /** GameBase's number for it, and which files are it, if a disk remembers that. */ game: Option<u32>, files: Vec<String> }
 
-struct Running { release: Release, vice: Option<Vice>, files: Vec<PathBuf>, disks: Vec<PathBuf>, index: usize, memory: Vec<PathBuf>, started: Instant }
+enum Player { Vice(Vice), Ultimate(Ultimate) }
+struct Running { release: Release, player: Player, files: Vec<PathBuf>, disks: Vec<PathBuf>, index: usize, memory: Vec<PathBuf>, started: Instant }
+/// Something to run, worked out from the library. The first `count` files are its disks, in order.
+struct Chosen { release: Release, files: Vec<PathBuf>, count: usize, index: usize, /** Images of a memory expansion, and the one to use. */ memory: Vec<PathBuf>, image: Option<PathBuf>, setup: Setup, /** Its old saves were set aside when it was sent to the Ultimate. */ set_aside: bool }
+impl Chosen { fn file(&self) -> &Path { &self.files[self.index] } }
+/// Copies of a release's disks, and of the file to start with.
+struct Copies { first: PathBuf, disks: Vec<PathBuf>, set_aside: bool }
+/// Something for the Ultimate to do.
+type Errand = Box<dyn FnOnce() + Send>;
 
 pub struct View {
     pub window: Window,
@@ -63,6 +75,16 @@ pub struct View {
     running: RefCell<Option<Running>>,
     /// The monitor port of the VICE now running, so helpers for an earlier one stop.
     port: Arc<AtomicU16>,
+    /// Goes up whenever something is started or stopped, so what the Ultimate says about anything earlier is ignored.
+    turn: Cell<u64>,
+    /// Waiting for the Ultimate to say whether it will run it.
+    waiting: RefCell<Option<Chosen>>,
+    /// Done one at a time and in order, or a late reset could stop what was started after it.
+    errands: Sender<Errand>,
+    /// The Ultimate didn't answer last time, so VICE is used without waiting for it.
+    away: Cell<bool>,
+    /// It is being asked whether it's back.
+    looking_out: Cell<bool>,
     order: RefCell<Vec<(PathBuf, usize)>>,
     /// The release whose disks are being put in order.
     ordering: RefCell<Option<Release>>,
@@ -255,6 +277,8 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
     let ((search, searches), (reader, told), shared) = (channel(), channel(), Arc::new(Shared::default()));
     let index = Reader { db: file, library: library.clone(), file: place.index(), shared: shared.clone() };
     let (titles, jobs) = channel();
+    let (errands, to_do) = channel::<Errand>();
+    std::thread::spawn(move || to_do.into_iter().for_each(|e| e()));
     let window = Window::new()?;
     // Slint can't call back while the processor draws, and that's the only sign it gives.
     window.set_slow_drawing(window.window().set_rendering_notifier(|_, _| {}).is_err());
@@ -268,7 +292,7 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
         pictures: RefCell::default(), opened: Instant::now(), asked: RefCell::default(), wanted: RefCell::default(), picks: RefCell::default(),
         in_box: Rows::new(Page::Box, me), in_party: Rows::new(Page::Tiles, me), versions: Rows::new(Page::Versions, me),
         filter: RefCell::new(Filter { recent: true, ..Default::default() }),
-        running: RefCell::default(), port: Arc::default(), order: RefCell::default(), ordering: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), missing: RefCell::default(),
+        running: RefCell::default(), port: Arc::default(), turn: Cell::default(), waiting: RefCell::default(), errands, away: Cell::default(), looking_out: Cell::default(), order: RefCell::default(), ordering: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), missing: RefCell::default(),
         search, reader, shared, in_found: Lines::new(Page::Found, me), in_group: RefCell::new(Rc::new(Listing { id: 0, fresh: Cell::default(), lines: Lines::new(Page::Group, me) })), group_lists: Rc::default(), next_list: Cell::new(1),
         looking: RefCell::default(), group: RefCell::default(), family: RefCell::default(), before: RefCell::default(), typed: Cell::default(), fresh: Cell::default(), reading: Cell::default(),
         show: RefCell::default(), shows: Cell::default(), intros: Cell::default(), finding: Cell::default(), watched: RefCell::default(), in_watched: Lines::new(Page::Show, me),
@@ -302,8 +326,12 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
 }
 
 impl View {
-    /// Closes VICE and keeps anything saved.
-    pub fn close(&self) { self.stop() }
+    /// Closes VICE and keeps anything saved. An Ultimate carries on, because nothing there is lost by it.
+    pub fn close(&self) {
+        let elsewhere = self.running.borrow().as_ref().is_some_and(|r| matches!(r.player, Player::Ultimate(_)));
+        if elsewhere { self.running.borrow_mut().take(); }
+        self.stop()
+    }
 
     /// Moves everything the app keeps. The window waits, so nothing is written to the old folder meanwhile.
     pub fn move_to(&self, picked: &Path) {
@@ -419,11 +447,14 @@ impl View {
         on!(on_save_disks, |v, automatic| v.save_disks(automatic));
         on!(on_hide_missing, |v| if hide_missing(&v.store, &v.missing.borrow()).is_ok() { v.window.set_missing("".into()) });
         on!(on_open_web, |v, address| v.open_page(&address));
-        on!(on_open_settings, |v| { v.window.set_settings_message("".into()); v.window.set_email_message("".into()); v.go(Page::Settings) });
+        on!(on_open_settings, |v| { v.window.set_settings_message("".into()); v.window.set_email_message("".into()); v.window.set_ultimate_message("".into()); v.go(Page::Settings) });
         on!(on_save_email, |v, t| match set_contact(&v.store, &t) {
             Ok(()) => { v.asked.borrow_mut().clear(); v.window.set_email(contact(&v.store).unwrap_or_default().into()); v.window.set_email_message("Saved".into()) }
             Err(e) => v.window.set_email_message(e.to_string().into()),
         });
+        on!(on_save_ultimate, |v, host, password| v.save_ultimate(&host, &password));
+        on!(on_choose_instead, |v, name| { let _ = vice::choose_instead(&v.store, &name); v.window.set_instead(name) });
+        on!(on_find_ultimate, |v| v.find_ultimate());
         on!(on_remove_setup, |v, name| { let _ = vice::remove_setup(&v.store, &name); v.show_setups() });
         on!(on_kind_setup, |v, kind, name| if kind == vice::TAPES { let _ = vice::choose_for_tapes(&v.store, &name); } else if let Some(k) = Kind::ALL.into_iter().find(|k| k.label() == kind.as_str()) { let _ = vice::choose_for_kind(&v.store, k, &name); });
         let me = self.me.clone();
@@ -459,7 +490,11 @@ impl View {
     }
 
     fn start_timers(&self) {
-        let (quit, looks) = (Timer::default(), Timer::default());
+        let (quit, looks, back) = (Timer::default(), Timer::default(), Timer::default());
+        let me = self.me.clone();
+        back.start(TimerMode::Repeated, LOOK_OUT, move || if let Some(v) = me.upgrade() { if v.away.get() { v.look_out() } });
+        // So that even the first Run needn't wait.
+        self.look_out();
         let me = self.me.clone();
         quit.start(TimerMode::Repeated, Duration::from_millis(500), move || if let Some(v) = me.upgrade() { v.notice_quit() });
         let me = self.me.clone();
@@ -479,7 +514,7 @@ impl View {
         let me = self.me.clone();
         let show = Timer::default();
         show.start(TimerMode::Repeated, Duration::from_millis(250), move || if let Some(v) = me.upgrade() { v.tick() });
-        *self.timers.borrow_mut() = vec![quit, looks, again, show];
+        *self.timers.borrow_mut() = vec![quit, looks, back, again, show];
     }
 
     fn news(&self, n: News) {
@@ -784,6 +819,7 @@ impl View {
             let mut known = self.known.borrow_mut();
             if let Some(r) = known.get_mut(&old) { r.key = new.clone(); let r = r.clone(); known.entry(new.clone()).or_insert(r); }
             if let Some(r) = self.running.borrow_mut().as_mut().filter(|r| r.release.key == old) { r.release.key = new.clone() }
+            if let Some(c) = self.waiting.borrow_mut().as_mut().filter(|c| c.release.key == old) { c.release.key = new.clone() }
             if let Some(r) = self.ordering.borrow_mut().as_mut().filter(|r| r.key == old) { r.key = new }
         }
     }
@@ -1030,8 +1066,9 @@ impl View {
         let empty = |r: &Release| self.store.get::<bool>("empty", &r.key).unwrap_or(false);
         let name = d.image_url.clone().or_else(|| self.store.get("picture", &self.number(r)?.to_string())).and_then(|u| screenshot_name(&u));
         let image = name.and_then(|n| self.picture(&n));
+        let format = self.store.get::<String>("format", &r.key);
         // Pages stay alive behind the one on show, but only that one may ask. An empty folder may have been filled since.
-        if self.window.get_page() == page && (image.is_none() || self.store.get::<bool>("empty", &r.key) != Some(false)) { self.want(r) }
+        if self.window.get_page() == page && (image.is_none() || format.is_none() || self.store.get::<bool>("empty", &r.key) != Some(false)) { self.want(r) }
         let key = if many { format!("{VERSIONS}{}", r.key) } else { r.key.clone() };
         // On a game's own page there is nothing more to say about its versions.
         let game = if page == Page::Game { None } else { self.match_of(every.unwrap_or(&key), r, many || every.is_some(), known, self.window.get_page() == page) };
@@ -1049,7 +1086,7 @@ impl View {
             key: key.into(),
             name: r.name.as_str().into(), kind: r.kind.one().into(), group: r.group.as_str().into(),
             date: d.date.map(|d| shelf::pretty(&d)).unwrap_or(year).into(), reason: c.reason.as_str().into(),
-            others: c.others as i32, page: game.is_some(), place: c.place as i32, is_new: c.new, ai: d.ai, empty: c.releases.iter().all(empty), lacks: lacks.into(), versions: c.releases.len() as i32, note: note.into(), on_csdb: self.number(r).is_some(),
+            others: c.others as i32, page: game.is_some(), place: c.place as i32, is_new: c.new, ai: d.ai, empty: c.releases.iter().all(empty), lacks: lacks.into(), format: format.unwrap_or_default().into(), versions: c.releases.len() as i32, note: note.into(), on_csdb: self.number(r).is_some(),
             starred: self.starred.borrow().contains(&r.key), liked: self.liked.borrow().contains(&r.group),
             has_image: image.is_some(), image: image.unwrap_or_default(),
         }
@@ -1380,17 +1417,31 @@ impl View {
     fn say(&self, text: &str) {
         let w = &self.window;
         // A game that is still running keeps its buttons.
-        if !self.running.try_borrow().is_ok_and(|r| r.as_ref().is_some_and(|r| r.vice.is_some())) {
+        if !self.running.try_borrow().is_ok_and(|r| r.is_some()) {
             w.set_playing(false); w.set_disks(ModelRc::default()); w.set_files(ModelRc::default()); w.set_can_type_run(false);
         }
         w.set_status(text.into())
     }
     fn stop(&self) {
         self.port.store(0, Ordering::SeqCst);
-        let old = self.running.borrow_mut().take().and_then(|r| r.vice);
+        self.turn.set(self.turn.get() + 1);
+        *self.waiting.borrow_mut() = None;
+        self.window.set_on_ultimate(false);
+        let old = self.running.borrow_mut().take().map(|r| r.player);
+        let show = self.show.borrow_mut().take();
+        // The first intro of a show may still be on its way there.
+        let there = match &old { Some(Player::Ultimate(u)) => Some(u.clone()), _ => show.as_ref().and_then(|s| s.on.clone()) };
+        if let Some(u) = there {
+            // It may still be busy sending.
+            u.give_up();
+            self.send_errand(move || u.stop(), |v, done| if let Err(t) = done {
+                // By now something else may be in the bar.
+                if v.running.borrow().is_none() && v.waiting.borrow().is_none() { v.say(&format!("It may still be running: {t}.")) }
+            })
+        }
         // Waits for VICE, so that its disks are complete before they are used again.
         drop(old);
-        if self.show.borrow_mut().take().is_some() { self.draw_show() }
+        if show.is_some() { self.draw_show() }
         self.say("");
         if let Err(e) = saves::settle(&self.store, &self.place.borrow()) { self.say(&e.to_string()) }
     }
@@ -1398,7 +1449,7 @@ impl View {
         let (early, taken) = {
             let mut running = self.running.borrow_mut();
             let Some(r) = running.as_mut() else { return };
-            let Some(v) = r.vice.as_mut() else { return };
+            let Player::Vice(v) = &mut r.player else { return };
             let taken = v.monitor.taken();
             if !taken && !v.has_quit() { return }
             (r.started.elapsed() < Duration::from_secs(3), taken)
@@ -1426,7 +1477,6 @@ impl View {
             let Some(now) = now else { return self.say(&format!("{} isn't in your Assembly64 library any more.", r.name)) };
             now
         } else { r };
-        let Some(bin) = self.vice.borrow().clone() else { return self.say("Choose where VICE is in Settings to run this.") };
         let all = self.library.borrow().as_ref().map(|l| l.files(&r)).unwrap_or_default();
         let disks = self.disks_of(&r, &all);
         let count = disks.len();
@@ -1440,21 +1490,111 @@ impl View {
         let setup = vice::setup_for(&self.store, &r.key, r.kind, &first);
         let memory = if vice::takes_memory(&first) { self.library.borrow().as_ref().map(|l| l.memory(&r, Some(&first))).unwrap_or_default() } else { vec![] };
         let image = memory.get(among(&memory, image)).cloned();
-        let dir = self.library.borrow().as_ref().and_then(|l| l.find(&r)).unwrap_or_default();
-        // Every side, so any can be swapped in. A file that isn't a side runs alone.
-        let mut wanted = disks.clone();
-        if index >= count { wanted.push(first) }
-        let ready = match saves::begin(&self.store, &self.place.borrow(), &r, &dir, &wanted) { Ok(x) => x, Err(e) => return self.say(&e.to_string()) };
-        let mut copies = ready.disks;
-        let first = copies.get(index.min(count)).cloned().unwrap_or_default();
-        copies.truncate(count);
-        let disks = copies;
-        let vice = match Vice::start(&bin, &setup, &first, &disks, image.as_deref(), &self.place.borrow().vice()) { Ok(v) => v, Err(e) => return self.say(&e.to_string()) };
-        self.port.store(vice.port, Ordering::SeqCst);
+        let chosen = Chosen { release: r, files, count, index, memory, image, setup, set_aside: false };
+        if chosen.setup.ultimate { self.try_ultimate(chosen) } else { self.start_vice(chosen, None) }
+    }
 
+    /// VICE and the Ultimate both get copies, starting from anything saved before.
+    fn copies(&self, c: &Chosen) -> Result<Copies> {
+        let dir = self.library.borrow().as_ref().and_then(|l| l.find(&c.release)).unwrap_or_default();
+        // Every side, so any can be swapped in. A file that isn't a side runs alone.
+        let mut wanted = c.files[..c.count].to_vec();
+        if c.index >= c.count { wanted.push(c.file().into()) }
+        let ready = saves::begin(&self.store, &self.place.borrow(), &c.release, &dir, &wanted)?;
+        let mut disks = ready.disks;
+        let first = disks.get(c.index.min(c.count)).cloned().unwrap_or_default();
+        disks.truncate(c.count);
+        Ok(Copies { first, disks, set_aside: ready.set_aside || c.set_aside })
+    }
+
+    /// `why` is what kept the Ultimate from running it.
+    fn start_vice(&self, c: Chosen, why: Option<Trouble>) {
+        let Some(bin) = self.vice.borrow().clone() else {
+            return self.say(&match why { Some(t) => format!("{}: {t}. Choose where VICE is in Settings to run it there.", c.release.name), None => "Choose where VICE is in Settings to run this.".into() })
+        };
+        let copies = match self.copies(&c) { Ok(x) => x, Err(e) => return self.say(&e.to_string()) };
+        let vice = match Vice::start(&bin, &c.setup, &copies.first, &copies.disks, c.image.as_deref(), &self.place.borrow().vice()) { Ok(v) => v, Err(e) => return self.say(&e.to_string()) };
+        self.port.store(vice.port, Ordering::SeqCst);
+        let by_hand = vice::program(&copies.first) != "vsid" && crate::sides::extension(&copies.first) != "crt" && vice::has_cartridge(&c.setup) && c.image.is_none();
+        if by_hand { self.type_run_when_loaded(vice.port, vice.monitor.clone()) }
+        let says = why.map(|t| format!(" in VICE: {t}")).unwrap_or_default();
+        self.show_running(c, Player::Vice(vice), copies, &says)
+    }
+
+    /// Runs something on the Ultimate if it is there, and in VICE if not.
+    fn try_ultimate(&self, c: Chosen) {
+        let Some(at) = ultimate::saved(&self.store).filter(|_| !ultimate::unfit(c.file())) else { return self.use_vice(c, Trouble::Refused) };
+        if self.away.get() { return self.use_vice(c, Trouble::Silent) }
+        let (u, disk) = (Ultimate::new(at), is_disk(c.file()));
+        self.window.set_status(format!("{}: looking for your Ultimate 64…", c.release.name).into());
+        self.window.set_on_ultimate(true);
+        *self.waiting.borrow_mut() = Some(c);
+        let asked = u.clone();
+        // It changes nothing, so it needn't wait for its turn.
+        let turn = self.turn.get();
+        self.ask_ultimate(move || asked.check(disk), move |v, there| {
+            v.away.set(there == Err(Trouble::Silent));
+            if v.turn.get() != turn { return }
+            let Some(c) = v.waiting.borrow_mut().take() else { return };
+            match there { Ok(()) => v.start_ultimate(u, c), Err(t) => v.use_vice(c, t) }
+        })
+    }
+    fn start_ultimate(&self, u: Ultimate, c: Chosen) {
+        let copies = match self.copies(&c) { Ok(x) => x, Err(e) => { self.window.set_on_ultimate(false); return self.say(&e.to_string()) } };
+        let (first, set_aside, name, image) = (copies.first.clone(), copies.set_aside, c.release.name.clone(), c.image.clone());
+        self.show_running(c, Player::Ultimate(u.clone()), copies, ": sending it to your Ultimate 64…");
+        let (turn, asker, busy, memory) = (self.turn.get(), self.number_opened, name.clone(), image.clone());
+        let last = std::cell::Cell::new(0);
+        let filled = move |percent| if last.replace(percent) != percent {
+            let says = format!("{busy}: filling your Ultimate 64's memory… {percent}%");
+            tell(asker, move |v| if v.turn.get() == turn { v.window.set_status(says.into()) })
+        };
+        self.send_errand(move || u.start(&first, memory.as_deref(), &filled), move |v, done| {
+            let t = match done {
+                Ok(()) => { v.say_there(); if set_aside { v.window.set_status(format!("{}{NEWER}", v.window.get_status()).into()) } return }
+                Err(Trouble::Lost) => return v.window.set_status(format!("{name} may be running: {}.", Trouble::Lost).into()),
+                Err(t) => t,
+            };
+            // It never started, so there is nothing to reset. A disk that was to be swapped in no longer matters.
+            let Some(r) = v.running.borrow_mut().take() else { return };
+            v.turn.set(v.turn.get() + 1);
+            v.use_vice(Chosen { release: r.release, files: r.files, count: r.disks.len(), index: r.index, memory: r.memory, image, setup: Setup::default(), set_aside }, t)
+        })
+    }
+    /// Finds out whether the Ultimate is there, for the next time something is run.
+    fn look_out(&self) {
+        let Some(at) = ultimate::saved(&self.store) else { return self.away.set(false) };
+        if self.looking_out.replace(true) { return }
+        let u = Ultimate::new(at.clone());
+        self.ask_ultimate(move || u.check(false), move |v, there| {
+            v.looking_out.set(false);
+            // It may have been given another address meanwhile.
+            if ultimate::saved(&v.store) == Some(at) { v.away.set(there == Err(Trouble::Silent)) }
+        })
+    }
+    /// Puts what the Ultimate is running in the bar.
+    fn say_there(&self) {
+        let Some((name, forgets)) = self.running.borrow().as_ref().map(|r| (r.release.name.clone(), ultimate::forgets(&r.files[r.index]))) else { return };
+        self.window.set_status(format!("{name} on your Ultimate{}", if forgets { ". Saves made there aren't kept." } else { "" }).into())
+    }
+    fn use_vice(&self, c: Chosen, why: Trouble) {
+        self.window.set_on_ultimate(false);
+        let setup = vice::instead(&self.store, c.release.kind, c.file());
+        self.start_vice(Chosen { setup, ..c }, Some(why))
+    }
+    /// Has the Ultimate do something once it has done all it was asked before. `then` isn't called if something else was started or stopped meanwhile.
+    fn send_errand(&self, errand: impl FnOnce() -> Result<(), Trouble> + Send + 'static, then: impl FnOnce(Rc<View>, Result<(), Trouble>) + Send + 'static) {
+        let (turn, asker) = (self.turn.get(), self.number_opened);
+        let _ = self.errands.send(Box::new(move || { let done = errand(); tell(asker, move |v| if v.turn.get() == turn { then(v, done) }) }));
+    }
+
+    /// `says` goes after its name in the bar.
+    fn show_running(&self, c: Chosen, player: Player, copies: Copies, says: &str) {
+        let Chosen { release: r, files, count, index, memory, image, setup, .. } = c;
         let w = &self.window;
-        let tune = vice::program(&first) == "vsid";
-        w.set_status(if ready.set_aside { format!("{} (a newer version, so your old saves were set aside)", r.name) } else { r.name.clone() }.into());
+        // VICE's tune player has no setups, but there is something to choose if there is an Ultimate.
+        let tune = vice::program(&files[index]) == "vsid" && ultimate::saved(&self.store).is_none();
+        w.set_status(format!("{}{}{says}", r.name, if copies.set_aside { NEWER } else { "" }).into());
         w.set_disks(names((1..=count).map(|n| format!("Disk {n}"))));
         w.set_files(if files.len() > 1 { names(files[count..].iter().map(|f| file_name(f))) } else { ModelRc::default() });
         w.set_can_fix(files.iter().filter(|f| is_disk(f)).count() > 1);
@@ -1464,8 +1604,7 @@ impl View {
         w.set_memory_name(image.as_deref().map(file_name).unwrap_or_default().into());
         w.set_setup(if tune { "" } else { setup.name.as_str() }.into());
         w.set_playing(true);
-        if !tune && crate::sides::extension(&first) != "crt" && vice::has_cartridge(&setup) && image.is_none() { self.type_run_when_loaded(vice.port, vice.monitor.clone()) }
-        *self.running.borrow_mut() = Some(Running { release: r, vice: Some(vice), files, disks, index, memory, started: Instant::now() });
+        *self.running.borrow_mut() = Some(Running { release: r, player, files, disks: copies.disks, index, memory, started: Instant::now() });
     }
 
     /// With a cartridge in, VICE loads the program but doesn't start it.
@@ -1482,7 +1621,7 @@ impl View {
         });
     }
 
-    fn vice_monitor(&self) -> Option<Monitor> { self.running.borrow().as_ref()?.vice.as_ref().map(|v| v.monitor.clone()) }
+    fn vice_monitor(&self) -> Option<Monitor> { match &self.running.borrow().as_ref()?.player { Player::Vice(v) => Some(v.monitor.clone()), Player::Ultimate(_) => None } }
     /// Talks to VICE without holding up the window.
     fn monitor(&self, job: impl FnOnce(Monitor) -> Result<()> + Send + 'static) {
         let (port, asker) = (self.port.load(Ordering::SeqCst), self.number_opened);
@@ -1500,9 +1639,18 @@ impl View {
     fn play_file(&self, i: usize) {
         let Some((key, file, swap)) = self.running.borrow().as_ref().and_then(|r| Some((r.release.key.clone(), r.files.get(i)?.clone(), r.disks.get(i).cloned().filter(|_| r.index < r.disks.len())))) else { return };
         let Some(copy) = swap else { return self.run(&key, Some(file)) };
-        if let Some(r) = self.running.borrow_mut().as_mut() { r.index = i }
+        let was = self.running.borrow_mut().as_mut().map_or(i, |r| std::mem::replace(&mut r.index, i));
         self.window.set_file_index(i as i32);
-        self.monitor(move |m| m.insert(&copy))
+        let there = match self.running.borrow().as_ref().map(|r| &r.player) { Some(Player::Ultimate(u)) => Some(u.clone()), _ => None };
+        match there {
+            Some(u) => self.send_errand(move || u.insert(&copy), move |v, done| {
+                let Err(t) = done else { return v.say_there() };
+                v.window.set_status(format!("Couldn't change the disk: {t}.").into());
+                // The one before is still in, unless another has been asked for since.
+                if let Some(r) = v.running.borrow_mut().as_mut().filter(|r| r.index == i) { r.index = was; v.window.set_file_index(was as i32) }
+            }),
+            None => self.monitor(move |m| m.insert(&copy)),
+        }
     }
 
     // Putting disks in order
@@ -1541,15 +1689,22 @@ impl View {
     fn show_setups(&self) {
         let (w, all) = (&self.window, vice::setups(&self.store));
         w.global::<Do>().set_setups(names(all.iter().map(|s| &s.name)));
-        w.set_setup_rows(list(all.iter().enumerate().map(|(i, s)| {
+        w.set_vice_setups(names(all.iter().filter(|s| !s.ultimate).map(|s| &s.name)));
+        w.set_instead(vice::replacement(&self.store).name.into());
+        w.set_setup_rows(list(all.iter().filter(|s| !s.ultimate).enumerate().map(|(i, s)| {
             let files: Vec<String> = [&s.config, &s.cartridge].into_iter().flatten().map(|p| file_name(p)).collect();
             let about = match i { 0 => "A plain C64 with stock settings".into(), 1 => "VICE exactly as you have saved it".into(), _ if files.is_empty() => "A plain C64".into(), _ => files.join(" and ") };
             SetupRow { name: s.name.as_str().into(), about: about.into(), fixed: i < 2 }
         }).collect()));
         let row = |kind: &str, setup: Setup| KindRow { kind: kind.into(), setup: setup.name.into() };
-        let mut kinds: Vec<KindRow> = Kind::ALL.iter().filter(|k| **k != Kind::Music).map(|k| row(k.label(), vice::setup_for(&self.store, "", *k, Path::new("")))).collect();
+        let there = ultimate::saved(&self.store);
+        // VICE has one way to play a tune, so there is only something to choose with an Ultimate.
+        let mut kinds: Vec<KindRow> = Kind::ALL.iter().filter(|k| **k != Kind::Music || there.is_some()).map(|k| row(k.label(), vice::setup_for(&self.store, "", *k, Path::new("")))).collect();
         kinds.push(row(vice::TAPES, vice::setup_for(&self.store, "", Kind::Other, Path::new("a.tap"))));
         w.set_kind_rows(list(kinds));
+        let there = there.map(|a| (a.host, a.password)).unwrap_or_default();
+        w.set_ultimate_address(there.0.into());
+        w.set_ultimate_password(there.1.into());
         let shown = |p: Option<&Path>| p.map(|p| p.display().to_string()).unwrap_or("Not found".into()).into();
         w.set_library_place(shown(self.library.borrow().as_ref().map(|l| l.root.as_path())));
         w.set_our_place(shown(Some(&self.place.borrow().0)));
@@ -1562,6 +1717,40 @@ impl View {
         for f in [Window::set_new_config, Window::set_new_cartridge, Window::set_settings_message] { f(&self.window, "".into()) }
         self.show_setups();
         true
+    }
+    /// Saves where the Ultimate is, and says whether it's there now.
+    fn save_ultimate(&self, host: &str, password: &str) {
+        let say = |t: &str| self.window.set_ultimate_message(t.into());
+        let at = if host.trim().is_empty() { None } else { match Address::new(host, password) { Ok(a) => Some(a), Err(e) => return say(&e.to_string()) } };
+        if let Err(e) = ultimate::save(&self.store, at.as_ref()) { return say(&e.to_string()) }
+        self.show_setups();
+        self.away.set(false);
+        let Some(at) = at else { return say("Removed") };
+        say("Saved. Looking for it…");
+        let u = Ultimate::new(at.clone());
+        self.ask_ultimate(move || u.check(true), move |v, there| {
+            if ultimate::saved(&v.store) != Some(at) { return }
+            v.away.set(there == Err(Trouble::Silent));
+            let says = match there { Ok(()) => "Saved, and it's there.".into(), Err(t) => format!("Saved, but {t}.") };
+            let unused = if vice::wants_ultimate(&v.store) { "" } else { " Nothing is set to run on it yet. Choose Ultimate 64 for demos, games and so on above." };
+            v.window.set_ultimate_message(format!("{says}{unused}").into())
+        })
+    }
+    fn find_ultimate(&self) {
+        self.window.set_ultimate_message("Looking…".into());
+        self.ask_ultimate(|| ultimate::find(Duration::from_secs(2)), |v, found| {
+            let says = match &found[..] {
+                [] => "Nothing answered. Is it on, and on this network? You can type its address instead.".into(),
+                [(at, what)] => { v.window.set_ultimate_address(at.into()); format!("Found {what}. Click Save to use it.") }
+                many => format!("Found more than one, so type the address of yours: {}", many.iter().map(|(at, what)| format!("{at} ({what})")).collect::<Vec<_>>().join(", ")),
+            };
+            v.window.set_ultimate_message(says.into())
+        })
+    }
+    /// Asks the Ultimate something without holding up the window.
+    fn ask_ultimate<T: Send + 'static>(&self, ask: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(Rc<View>, T) + Send + 'static) {
+        let asker = self.number_opened;
+        std::thread::spawn(move || { let t = ask(); tell(asker, move |v| then(v, t)) });
     }
     fn choose(&self, folder: bool, then: impl FnOnce(Rc<View>, PathBuf) + 'static) {
         let me = self.me.clone();

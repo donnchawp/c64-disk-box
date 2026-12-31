@@ -2,15 +2,15 @@
 
 I used to swap C64 disks with friends years ago. These days I use [Assembly64](https://assembly64.hackerswithstyle.se/assembly/index.html), and it has more C64 stuff than I'll ever get through, but when it updates I find it hard to see what's new.
 
-So this makes me new disks. Every time Assembly64 updates you get a mixed disk with one demo, two games and a note, like a friend used to send. Click a picture and it runs in [VICE](https://vice-emu.sourceforge.io/).
+So this makes me new disks. Every time Assembly64 updates you get a mixed disk with one demo, two games and a note, like a friend used to send. Click a picture and it runs in [VICE](https://vice-emu.sourceforge.io/), or on an Ultimate 64 if you have one.
 
 If you don't fancy what's on it, click **Make me another disk** and you'll get a different demo and games from the same update. Everything else that arrived is in the box behind the disk, if you'd rather look through it all yourself.
 
 ![A disk made from the update of 26 December 2026, with a demo by Censor Design and games from Triad and Bad Karma](docs/images/disk.png)
 
-There's a short introduction, with a link to the downloads, at [c64diskbox.wordpress.com](https://c64diskbox.wordpress.com/).
+[Here's a three minute video](https://youtu.be/XQlh1OK7Rfo) of it working. There's a short introduction, with a link to the downloads, at [c64diskbox.wordpress.com](https://c64diskbox.wordpress.com/).
 
-You'll need Assembly64, because it does all the downloading, and the latest version of VICE. I've mostly used this on a Mac, but it has run a demo on Linux too.
+You'll need Assembly64, because it does all the downloading, and the latest version of VICE. You can do without VICE if you have an Ultimate 64, but tapes won't run. I've mostly used this on a Mac, but it has run a demo on Linux too.
 
 ## Installing it
 
@@ -33,7 +33,8 @@ The first time you open it, macOS will ask if it can use your Documents folder, 
 - **Click a game's name** to read about it, if you have GameBase64. There's more about that below.
 - **Find anything** at the top left searches your disks, the competitions and your whole Assembly64 library by name or group. It works offline.
 - **Competitions** shows every competition in your library, a year at a time. Open one to see who came where, and to get to the same party in other years. If the latest update added to one, it says **New** beside it.
-- **Run** starts VICE. Use the arrow beside it to pick a different setup, and it'll remember that for the release.
+- **Run** starts VICE. Use the arrow beside it to pick a different setup, or your Ultimate 64, and it'll remember that for the release.
+- **The label on a picture** says what kind of file you'll get, like D64, CRT or PRG + REU.
 - **Disk 1, Disk 2…** along the bottom swap disks while a demo is running. If they're in the wrong order, click **Fix disks**.
 - **↗** opens the release or competition on CSDb in your browser.
 
@@ -48,6 +49,29 @@ Some demos come with a `.reu` file, which is what goes in a memory expansion. VI
 If a setup doesn't have a config file it uses the app's own default settings. VICE might warn you that they're from a different version. Save the settings in VICE and it'll stop, until the next time you update it.
 
 Open the app after Assembly64 updates, before you restart Assembly64. It clears its update lists when it starts. If you forget, the app works out what it can from the library.
+
+## Running on an Ultimate 64
+
+If you have an Ultimate 64 on your network, you can run things on the real hardware instead of in VICE.
+
+1. Switch it on, open **Settings** in the app and click **Find it**. If it isn't found, type its address.
+2. Click **Save**.
+3. Choose **Ultimate 64** for your demos, games and so on, in Settings. You can also pick it for one release, with the arrow beside **Run**.
+
+macOS will ask if the app can use your local network. It has to, or it can't talk to the Ultimate.
+
+It runs programs, cartridges, tunes and disks, and the buttons along the bottom swap disks there too. `.reu` files are sent as well, but a 16MB one takes about 40 seconds. The intro show works there if you choose it for intros.
+
+If the Ultimate is switched off, or can't run something, it runs in VICE and the bar tells you why. You can choose which of your VICE setups is used for that in Settings.
+
+- Tapes always run in VICE.
+- `.g64` disks need firmware 3.15 or later.
+- Saves you make on the Ultimate aren't kept. If you saved to a disk in VICE, the Ultimate gets that one.
+- **Stop** resets the C64 and takes out any cartridge the app started. If the app changed the drive type or the memory expansion to run something, it changes them back. If you quit the app, whatever is running there carries on.
+- Drive A has to be on as device 8, and the web and DMA services have to be on in the network settings. They are unless you changed them.
+- If it has a network password, that's kept in `Data` with your other settings. It isn't encrypted.
+
+I've only tried this with my own Ultimate 64, on firmware 3.14d. If you have a newer one, or a Commodore 64 Ultimate, I'd love to know if it works!
 
 ## Disks from any year
 

@@ -102,6 +102,20 @@ fn renaming_a_range_folder_does_not_make_its_games_new() {
 }
 
 #[test]
+fn the_format_is_that_of_the_file_that_runs_first() {
+    let d = tempfile::tempdir().unwrap();
+    let l = lib(d.path());
+    let r = merge(vec![entry("CSDB-demos-year", "2026/G/Let it Go", 1, "Let it Go", "G", 2026)]).remove(0);
+    let at = |f: &str| { touch(d.path(), &format!("Demos/CSDB/Year/2026/G/Let it Go/{f}")); l.format(&r) };
+    assert_eq!(l.format(&r), "");
+    assert_eq!(at("a.CRT"), "CRT");
+    assert_eq!(at("a.reu"), "CRT", "a cartridge can't use a memory image");
+    // Disks that belong together run before anything else.
+    at("let_it_go_side1.g64");
+    assert_eq!(at("let_it_go_side2.g64"), "G64 + REU");
+}
+
+#[test]
 fn memory_images_are_not_programs_and_the_likeliest_comes_first() {
     let d = tempfile::tempdir().unwrap();
     let l = lib(d.path());
