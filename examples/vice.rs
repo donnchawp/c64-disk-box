@@ -36,7 +36,7 @@ fn main() -> Result<()> {
     fs::write(&quiet, format!("{STANDARD}Sound=0\n"))?;
     let s = Store::open(&data.db())?;
     let _ = add_setup(&s, &Setup { name: "Quiet".into(), config: Some(quiet.clone()), ..Default::default() });
-    let _ = add_setup(&s, &Setup { name: "Quiet cartridge".into(), config: Some(quiet), cartridge: Some(cartridge), own: false });
+    let _ = add_setup(&s, &Setup { name: "Quiet cartridge".into(), config: Some(quiet), cartridge: Some(cartridge), ..Default::default() });
     let lib = Library::detect(&home).context("no library")?;
     let all = s.releases(&s.versions().first().context("no update")?.0);
     let of = |k: Kind, ok: &dyn Fn(&Release, &[PathBuf]) -> bool| all.iter().filter(|r| r.kind == k && r.year >= 2025).find(|r| ok(r, &lib.files(r))).cloned();

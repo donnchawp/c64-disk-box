@@ -19,6 +19,7 @@ mod shelf;
 mod sides;
 mod store;
 mod titles;
+mod ultimate;
 mod updates;
 mod vice;
 mod view;
