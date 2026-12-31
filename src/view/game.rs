@@ -253,7 +253,8 @@ impl View {
     fn behind(&self, key: &str) -> Option<(Release, bool)> {
         if let Some(m) = self.made_here(key) { return Some((m.item.release, m.item.versions > 1)) }
         if key.starts_with(FAMILY) {
-            let all = [&self.in_found, &self.in_group, &self.in_watched];
+            let group = self.in_group.borrow();
+            let all = [&self.in_found, &group.lines, &self.in_watched];
             return all.iter().find_map(|l| l.lines.borrow().iter().find_map(|s| match s { Shown::Item(i) | Shown::Made(Made { item: i, .. }) if key[FAMILY.len()..] == i.family => Some(i.release.clone()), _ => None })).map(|r| (r, true))
         }
         let known = self.known.borrow();
@@ -283,7 +284,8 @@ impl View {
             let c = picks.iter().find(|c| c.game == Some(id))?;
             return Some(Made { item: Item { release: c.releases.first()?.clone(), versions: 1, family: String::new() }, why: String::new(), game: id, files: c.files.clone() })
         }
-        let list = match self.window.get_page() { Page::Found => &self.in_found, Page::Group => &self.in_group, _ => return None };
+        let group = self.in_group.borrow();
+        let list = match self.window.get_page() { Page::Found => &self.in_found, Page::Group => &group.lines, _ => return None };
         let lines = list.lines.borrow();
         lines.iter().find_map(|s| match s { Shown::Made(m) if m.game == id => Some(m.clone()), _ => None })
     }
@@ -442,7 +444,7 @@ impl View {
         self.show_group_page(name);
         self.window.set_group_only_games(true);
         *self.group.borrow_mut() = Some(q.clone());
-        self.fresh_group.set(true);
+        self.in_group.borrow().fresh.set(true);
         self.ask_for(q)
     }
 

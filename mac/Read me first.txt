@@ -2,7 +2,7 @@ C64 Disk Box
 
 This is the version I use, but I've only tried it on my own Mac, so please say what breaks.
 
-You need macOS 11 or newer, Assembly64 with some collections installed, and VICE 3.9. It should run on Apple silicon and Intel Macs.
+You need macOS 11 or newer, Assembly64 with some collections installed, and the latest version of VICE. It should run on Apple silicon and Intel Macs.
 
 1. Drag "C64 Disk Box" into Applications and open it.
 2. Your Mac will say it can't check the app, because I don't have an Apple developer account. Click Done, open System Settings, go to Privacy & Security, scroll down and click "Open Anyway". You only have to do that once.

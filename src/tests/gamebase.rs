@@ -272,10 +272,23 @@ fn gamebase_says_what_year_a_game_is_from_and_tunes_only_if_it_does_not_know() {
     let (pair, own) = i.to_run(9).unwrap();
     assert_eq!((pair.len(), own), (1, vec!["TWINS2.D64".to_string()]));
     // The list of a year has them too.
-    let listed = i.look(&Query::From { year: 1984, kind: Some(Kind::Game) }).unwrap();
+    let listed = i.look(&Query::From { year: 1984, kind: Some(Kind::Game), most: 200 }).unwrap();
     assert!(listed.items.iter().any(|x| x.release.name == "Aces" && x.versions == 2));
     // Without GameBase there are only the tunes.
     gamebase::refresh(&i, &w.library(), Some(&w.at("GB")), &|| false, &|| ()).unwrap();
     gamebase::refresh(&i, &w.library(), None, &|| false, &|| ()).unwrap();
     assert_eq!(of(2001).0, [s("aces", "A tune", None)]);
+}
+
+#[test]
+fn a_year_only_counts_games_that_it_can_list() {
+    let g = |id, name| G { id, name, year: 1992, publisher: "Acme", ..Default::default() };
+    // The folder with the first one's name has only the third in it.
+    let w = World::new(&[g(1, "Danger! Two"), g(2, "Aces"), G { year: 1985, zip: r"d\OTHER_00003_01.zip", ..g(3, "Danger Tow") }], &[("GB/D/DAAA - DZZZ/Danger Two/OTHER.D64", "x"), ("CSDB/A/AAAA - AZZZ/Aces/Triad/Aces/a.d64", "x")]);
+    let i = w.index();
+    // However few are shown.
+    for most in [1, 200] {
+        let listed = i.look(&Query::From { year: 1992, kind: Some(Kind::Game), most }).unwrap();
+        assert_eq!((listed.items.len(), listed.all_items), (1, 1));
+    }
 }

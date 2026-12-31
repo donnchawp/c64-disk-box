@@ -6,7 +6,7 @@ use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Pat
 
 #[allow(clippy::all, dead_code)]
 mod ui { slint::include_modules!(); }
-pub use ui::{App as Window, Do, Line, Page, Scan};
+pub use ui::{App as Window, Do, GroupList, Line, Page, Scan};
 use ui::{Disk, DiskBox, FileRow, KindRow, Row, SetupRow, Tile, YearLink};
 
 mod game;
@@ -74,7 +74,10 @@ pub struct View {
     reader: Sender<Tell>,
     pub(crate) shared: Arc<Shared>,
     in_found: Rc<Lines>,
-    in_group: Rc<Lines>,
+    in_group: RefCell<Rc<Listing>>,
+    /// What the window has of that list, and of those that can be gone back to.
+    group_lists: Rc<VecModel<GroupList>>,
+    next_list: Cell<i32>,
     /// What the search page, the group page and the versions page should show.
     looking: RefCell<Option<Query>>,
     group: RefCell<Option<Query>>,
@@ -84,7 +87,6 @@ pub struct View {
     typed: Cell<Option<Instant>>,
     /// The next results are for something newly typed.
     fresh: Cell<bool>,
-    fresh_group: Cell<bool>,
     /// Collections read so far, and how many there are to read.
     reading: Cell<Option<(usize, usize)>>,
     in_years: Rc<Lines>,
@@ -127,7 +129,11 @@ pub struct View {
 }
 /// A page to go back to, and the disk or list of releases that was open there.
 #[derive(Clone)]
-struct Step { page: Page, heading: SharedString, what: Option<What>, list: Option<(Query, SharedString)>, game: Option<Rc<game::Open>> }
+struct Step { page: Page, heading: SharedString, what: Option<What>, list: Option<Listed>, game: Option<Rc<game::Open>> }
+/// A list of a group's, a year's or a maker's releases that was left open.
+#[derive(Clone)]
+struct Listed { q: Query, heading: SharedString, summary: SharedString, list: Rc<Listing> }
+struct Listing { id: i32, /** Its next answer starts at the top. */ fresh: Cell<bool>, lines: Rc<Lines> }
 
 /// Which group a row belongs to, and which of its cards it holds. A heading holds none.
 type Span = (usize, Option<(usize, usize)>);
@@ -250,6 +256,8 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
     let index = Reader { db: file, library: library.clone(), file: place.index(), shared: shared.clone() };
     let (titles, jobs) = channel();
     let window = Window::new()?;
+    // Slint can't call back while the processor draws, and that's the only sign it gives.
+    window.set_slow_drawing(window.window().set_rendering_notifier(|_, _| {}).is_err());
     let number_opened = OPENED.fetch_add(1, Ordering::SeqCst);
     let v = Rc::new_cyclic(|me| View {
         number_opened, window, me: me.clone(), home: home.into(), place: RefCell::new(place), library: RefCell::new(library), vice: RefCell::new(bin), ask,
@@ -261,8 +269,8 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
         in_box: Rows::new(Page::Box, me), in_party: Rows::new(Page::Tiles, me), versions: Rows::new(Page::Versions, me),
         filter: RefCell::new(Filter { recent: true, ..Default::default() }),
         running: RefCell::default(), port: Arc::default(), order: RefCell::default(), ordering: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), missing: RefCell::default(),
-        search, reader, shared, in_found: Lines::new(Page::Found, me), in_group: Lines::new(Page::Group, me),
-        looking: RefCell::default(), group: RefCell::default(), family: RefCell::default(), before: RefCell::default(), typed: Cell::default(), fresh: Cell::default(), fresh_group: Cell::default(), reading: Cell::default(),
+        search, reader, shared, in_found: Lines::new(Page::Found, me), in_group: RefCell::new(Rc::new(Listing { id: 0, fresh: Cell::default(), lines: Lines::new(Page::Group, me) })), group_lists: Rc::default(), next_list: Cell::new(1),
+        looking: RefCell::default(), group: RefCell::default(), family: RefCell::default(), before: RefCell::default(), typed: Cell::default(), fresh: Cell::default(), reading: Cell::default(),
         show: RefCell::default(), shows: Cell::default(), intros: Cell::default(), finding: Cell::default(), watched: RefCell::default(), in_watched: Lines::new(Page::Show, me),
         dating: Cell::default(), in_old: Lines::new(Page::Old, me), games: Default::default(), in_game: Lines::new(Page::Game, me), old_years: RefCell::default(),
         in_years: Lines::new(Page::Competitions, me), year: Cell::default(), of_year: RefCell::default(), newly: RefCell::default(), has_competitions: Cell::default(), unfolded: Cell::default(), all_matches: Cell::default(),
@@ -347,11 +355,15 @@ impl View {
         on!(on_set_found_kind, |v, k| { v.window.set_found_kind(k); let t = v.window.get_shelf_search(); v.look_for(&t) });
         on!(on_set_group_kind, |v, k| { v.window.set_group_kind(k); 
             let (year, name) = (match &*v.group.borrow() { Some(Query::From { year, .. }) => Some(*year), _ => None }, v.window.get_group_heading());
-            match year { Some(y) => v.look_at_year(y), None => v.look_at_group(&name) }
+            match year { Some(y) => v.look_at_year(y, MOST), None => v.look_at_group(&name) }
         });
         act!(on_all_versions, |v, name| { let q = Query::Title(name.into()); *v.family.borrow_mut() = Some(q.clone()); v.ask_for(q) });
         on!(on_open_old, |v| v.open_old());
         on!(on_make_old, |v, year| v.make_old(year));
+        on!(on_browse_year, |v, year| {
+            v.show_group_page(&format!("Everything from {year}"));
+            v.look_at_year(year, MOST)
+        });
         on!(on_surprise, |v| v.surprise());
         on!(on_open_show, |v| v.open_show());
         on!(on_play_show, |v| v.play_show());
@@ -371,7 +383,11 @@ impl View {
             Ok(What::Old(year)) => { let _ = shelf::star_old(&v.store, year); v.draw_old(); v.show_shelf_again() }
             _ => {}
         });
-        act!(on_show_more, |v| if v.window.get_page() == Page::Found { v.all_matches.set(true); v.search_again() } else { v.unfolded.set(!v.unfolded.get()); v.draw_year() });
+        act!(on_show_more, |v| match v.window.get_page() {
+            Page::Found => { v.all_matches.set(true); v.search_again() }
+            Page::Group => v.show_all_of_year(),
+            _ => { v.unfolded.set(!v.unfolded.get()); v.draw_year() }
+        });
         on!(on_open_competitions, |v| v.open_competitions());
         on!(on_set_year, |v, y| { v.year.set(y); v.unfolded.set(false); v.window.set_year_stamp(v.window.get_year_stamp() + 1); v.ask_for(Query::Year(y)) });
         on!(on_back, |v| v.go_back());
@@ -434,7 +450,7 @@ impl View {
         w.set_tile_rows(self.in_party.clone().into());
         w.set_version_rows(self.versions.clone().into());
         w.set_found_lines(self.in_found.clone().into());
-        w.set_group_lines(self.in_group.clone().into());
+        w.set_group_lists(self.group_lists.clone().into());
         w.set_year_lines(self.in_years.clone().into());
         w.set_old_lines(self.in_old.clone().into());
         w.set_watched_lines(self.in_watched.clone().into());
@@ -512,7 +528,7 @@ impl View {
                     // Change the disc without leaving the page being used.
                     if let What::Mixed(version) = &here { self.fill_mixed(version, self.store.get("disc", version).unwrap_or_default()) }
                     self.window.set_disc_starred(shelf::starred(&self.store, &here));
-                } else if open || first {
+                } else if open || (first && !self.reading_a_list()) {
                     let (searching, back, looking) = (self.before.borrow().is_some(), self.back.borrow().clone(), self.looking.borrow().clone());
                     self.show(here);
                     if searching {
@@ -636,13 +652,30 @@ impl View {
         self.window.set_group_only_games(false);
         self.window.set_group_heading(name.into());
         self.window.set_group_summary("".into());
-        self.in_group.set(vec![]);
-        self.go(Page::Group)
+        self.go(Page::Group);
+        let id = self.next_list.replace(self.next_list.get() + 1);
+        self.show_list(Rc::new(Listing { id, fresh: Cell::default(), lines: Lines::new(Page::Group, &self.me) }))
+    }
+    /// Lists that can't be gone back to are let go.
+    fn show_list(&self, list: Rc<Listing>) {
+        let mut kept: Vec<i32> = self.back.borrow().iter().chain(self.before.borrow().iter().flat_map(|(s, b)| b.iter().chain([s]))).filter_map(|s| Some(s.list.as_ref()?.list.id)).collect();
+        kept.push(list.id);
+        for at in (0..self.group_lists.row_count()).rev() { if self.group_lists.row_data(at).is_some_and(|l| !kept.contains(&l.id)) { self.group_lists.remove(at); } }
+        if !self.group_lists.iter().any(|l| l.id == list.id) { self.group_lists.push(GroupList { id: list.id, lines: list.lines.clone().into(), stamp: 0 }) }
+        self.window.set_group_list(list.id);
+        *self.in_group.borrow_mut() = list
+    }
+    fn fill_list(&self, lines: Vec<Shown>) {
+        let list = self.in_group.borrow().clone();
+        list.lines.set(lines);
+        if !list.fresh.take() { return }
+        let at = self.group_lists.iter().position(|l| l.id == list.id);
+        if let Some((at, l)) = at.and_then(|at| Some((at, self.group_lists.row_data(at)?))) { self.group_lists.set_row_data(at, GroupList { stamp: l.stamp + 1, ..l }) }
     }
     fn look_at_group(&self, name: &str) {
         let q = Query::Group { name: name.into(), kind: Self::kind(self.window.get_group_kind()) };
         *self.group.borrow_mut() = Some(q.clone());
-        self.fresh_group.set(true);
+        self.in_group.borrow().fresh.set(true);
         self.ask_for(q)
     }
 
@@ -676,15 +709,16 @@ impl View {
                 Query::Maker(_) if *self.group.borrow() == Some(q.clone()) => {
                     self.remember(f.made.iter().map(|m| &m.item.release));
                     w.set_group_summary(plural(f.made.len(), "game").into());
-                    self.in_group.set(f.made.into_iter().map(Shown::Made).collect());
-                    if self.fresh_group.take() { w.set_group_stamp(w.get_group_stamp() + 1) }
+                    self.fill_list(f.made.into_iter().map(Shown::Made).collect())
                 }
                 Query::Group { .. } | Query::From { .. } if *self.group.borrow() == Some(q.clone()) => {
                     self.remember(f.items.iter().map(|i| &i.release));
                     w.set_group_summary(if f.items.len() < f.all_items { format!("The first {} of {}", f.items.len(), plural(f.all_items, "release")) } else { plural(f.all_items, "release") }.into());
+                    let more = f.all_items > f.items.len();
                     let mut apart = f.apart.into_iter().peekable();
-                    self.in_group.set(f.items.into_iter().enumerate().map(|(n, i)| apart.next_if(|a| a.0 == n).map_or(Shown::Item(i), |a| Shown::Made(a.1))).collect());
-                    if self.fresh_group.take() { w.set_group_stamp(w.get_group_stamp() + 1) }
+                    let mut lines: Vec<Shown> = f.items.into_iter().enumerate().map(|(n, i)| apart.next_if(|a| a.0 == n).map_or(Shown::Item(i), |a| Shown::Made(a.1))).collect();
+                    if more { lines.push(Shown::More(format!("Show all {}", plural(f.all_items, "release")))) }
+                    self.fill_list(lines)
                 }
                 Query::Year(y) if *y == self.year.get() => {
                     if f.competitions.is_empty() && !f.years.is_empty() { self.year.set(0); return self.ask_for(Query::Year(0)) }
@@ -798,11 +832,16 @@ impl View {
         self.window.set_old_year(year);
         self.draw_picks()
     }
-    fn look_at_year(&self, year: i32) {
-        let q = Query::From { year, kind: Self::kind(self.window.get_group_kind()) };
+    fn look_at_year(&self, year: i32, most: usize) {
+        let q = Query::From { year, kind: Self::kind(self.window.get_group_kind()), most };
         *self.group.borrow_mut() = Some(q.clone());
-        self.fresh_group.set(true);
+        // A longer list stays where it is.
+        if most == MOST { self.in_group.borrow().fresh.set(true) }
         self.ask_for(q)
+    }
+    fn show_all_of_year(&self) {
+        let Some(Query::From { year, .. }) = *self.group.borrow() else { return };
+        self.look_at_year(year, usize::MAX)
     }
 
     // Competitions
@@ -1049,7 +1088,7 @@ impl View {
 
     // Pages
 
-    fn here(&self) -> Step { Step { page: self.window.get_page(), heading: self.window.get_heading(), what: self.what.borrow().clone(), list: self.group.borrow().clone().filter(|_| self.window.get_page() == Page::Group).map(|q| (q, self.window.get_group_heading())), game: self.game_here() } }
+    fn here(&self) -> Step { Step { page: self.window.get_page(), heading: self.window.get_heading(), what: self.what.borrow().clone(), list: self.group.borrow().clone().filter(|_| self.window.get_page() == Page::Group).map(|q| Listed { q, heading: self.window.get_group_heading(), summary: self.window.get_group_summary(), list: self.in_group.borrow().clone() }), game: self.game_here() } }
     fn go(&self, page: Page) {
         self.forget_page();
         let here = self.here();
@@ -1078,15 +1117,15 @@ impl View {
             }
         }
         w.set_heading(step.heading);
-        if let Some((q, heading)) = step.list.filter(|l| Some(&l.0) != self.group.borrow().as_ref()) {
+        if let Some(Listed { q, heading, summary, list }) = step.list.filter(|l| l.list.id != self.in_group.borrow().id) {
             let kind = match &q { Query::Group { kind, .. } | Query::From { kind, .. } => *kind, _ => None };
             w.set_group_kind(kind.and_then(|k| Kind::ALL.iter().position(|a| *a == k)).map_or(0, |i| i as i32 + 1));
             w.set_group_heading(heading);
             w.set_group_only_games(matches!(q, Query::Maker(_)));
-            w.set_group_summary("".into());
-            self.in_group.set(vec![]);
+            w.set_group_summary(summary);
+            self.show_list(list);
             *self.group.borrow_mut() = Some(q.clone());
-            self.fresh_group.set(true);
+            // The library may have changed since.
             self.ask_for(q)
         }
         if let Some(g) = step.game { self.show_game(g) }
@@ -1094,7 +1133,10 @@ impl View {
         if matches!(step.page, Page::Competitions | Page::Old | Page::Show) { w.set_selected("".into()) }
         self.redraw(|_| true)
     }
+    /// Whether the page was opened from a list, so Back has to go on working. News can wait until they leave it.
+    fn reading_a_list(&self) -> bool { self.before.borrow().is_none() && matches!(self.window.get_page(), Page::Group | Page::Game | Page::Versions) }
     fn say_empty(&self, heading: &str, summary: &str) {
+        if self.reading_a_list() { return }
         self.window.set_heading(heading.into());
         self.window.set_summary(summary.into());
         let empty = Step { page: Page::Empty, heading: heading.into(), what: None, list: None, game: None };
@@ -1245,7 +1287,7 @@ impl View {
         let year = self.window.get_old_year();
         if year > 0 {
             self.show_group_page(&format!("More from {year}"));
-            return self.look_at_year(year)
+            return self.look_at_year(year, MOST)
         }
         let Some(v) = self.version() else { return };
         self.go(Page::Box);
@@ -1269,7 +1311,7 @@ impl View {
     fn redraw(&self, about: impl Fn(&Release) -> bool) {
         if self.picks.borrow().iter().any(|c| c.releases.iter().any(&about)) { self.draw_picks() }
         for r in [&self.in_box, &self.in_party, &self.versions] { r.refresh(&about) }
-        for l in [&self.in_found, &self.in_group, &self.in_watched, &self.in_game] { l.refresh(|s| matches!(s, Shown::Item(i) | Shown::Made(Made { item: i, .. }) | Shown::Version(i, _) if about(&i.release))) }
+        for l in [&self.in_found, &self.in_group.borrow().lines, &self.in_watched, &self.in_game] { l.refresh(|s| matches!(s, Shown::Item(i) | Shown::Made(Made { item: i, .. }) | Shown::Version(i, _) if about(&i.release))) }
         self.draw_show()
     }
 

@@ -185,7 +185,8 @@ impl Index {
         for (id, title, about, namesakes) in all {
             let g: Game = serde_json::from_str(&about)?;
             if [&g.name, &g.publisher].iter().any(|n| n.to_lowercase().contains("preview")) { continue }
-            if if self.sole(id).is_some() { !self.has_game(id) } else { self.game_files(id)?.is_empty() } { continue }
+            // A folder with its name could have only another game in it.
+            if self.to_run(id)?.0.is_empty() { continue }
             let mut count = 0;
             for f in families(&title) { count += self.0.prepare_cached("SELECT count(*) FROM releases WHERE family = ?")?.query_row([f], |r| r.get::<_, i64>(0))? as usize }
             // Nobody knows whose the cracks are, so games with one title share them.

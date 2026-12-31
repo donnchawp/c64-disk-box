@@ -2,6 +2,7 @@ mod assembly;
 mod csdb;
 mod dates;
 mod discs;
+mod drawing;
 mod folders;
 mod game_pages;
 pub mod gamebase;
