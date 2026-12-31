@@ -9,6 +9,8 @@ You need a 64-bit Intel or AMD PC, Assembly64 with some collections installed, a
 3. If VICE says that it can't load its ROMs, that's because Debian and Ubuntu leave them out of their package. They come with VICE's own source code.
 4. The first time, it reads the names of everything in your library. That can take a few minutes, and you can use the app meanwhile.
 
+If you have an Ultimate 64 on your network, click "Find it" in Settings to run things on that. I've only tried it from my Mac.
+
 Screenshots come from CSDb. They need an e-mail address in Settings, because CSDb asks for one. It is only sent to CSDb.
 
 To find those screenshots, the names and groups of what you look at are sent to Assembly64's server. Nothing about you is sent.
