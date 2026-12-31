@@ -2,7 +2,7 @@ C64 Disk Box
 
 This is a first try on Windows. It has only been used on a Mac until now, so please say what breaks.
 
-You need Assembly64, with some collections installed, and VICE 3.9 (the GTK3 version, 64-bit).
+You need Assembly64, with some collections installed, and the latest version of VICE (GTK3, 64-bit).
 
 1. Unzip everything into a folder of its own and open "C64 Disk Box.exe".
 2. Windows will probably say it protected your PC, because the program isn't signed. Click "More info", then "Run anyway".
