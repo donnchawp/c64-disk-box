@@ -1,6 +1,6 @@
 //! Stands in for VICE in the window's tests, on any system. The tests build this as a program of its own.
 //! What it does besides running for a while is in "x64sc.does", beside it:
-//! saves (to the disk it started with), listens (answers its monitor), late (takes a while to start listening), taken (hangs up and stops listening), brief (soon closes by itself).
+//! saves (to the disk it started with), listens (answers its monitor), dims (says what its settings are, all of them 70), late (takes a while to start listening), taken (hangs up and stops listening), brief (soon closes by itself).
 use std::{env, fs, io::{BufRead, BufReader, Write}, net::TcpListener, thread::sleep, time::Duration};
 
 fn main() {
@@ -24,6 +24,7 @@ fn main() {
             let Ok(line) = line else { break };
             writeln!(log, "{line}").unwrap();
             if line.contains("MonitorServer") { door = None }
+            if let Some(name) = line.strip_prefix("resourceget ").filter(|_| does.contains("dims")) { let _ = (&s).write_all(format!("{}=70\n", name.trim_matches('"')).as_bytes()); }
             if !line.starts_with('x') && (&s).write_all(b"(C:$e5cf) ").is_err() { break }
         }
         drop(door)

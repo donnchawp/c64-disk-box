@@ -226,7 +226,9 @@ fn competitions_of(k: Keeper<Counted>, asked: Counted, asks: &[(i32, &str)]) -> 
     let (tell, news) = std::sync::mpsc::channel();
     for (year, name) in asks { ask.send(Ask::Party { year: *year, name: name.to_string(), version: None }).unwrap() }
     let t = std::thread::spawn(move || k.run(asks_in, move |n| { let _ = tell.send((n, *asked.0.lock().unwrap())); }));
-    let all = std::iter::from_fn(|| news.recv_timeout(Duration::from_millis(400)).ok()).filter_map(|(n, c)| match n { News::Party { name, .. } => Some((name, c)), _ => None }).collect();
+    let mut all = vec![];
+    // Every competition gets an answer, however slow the machine is. CSDb is asked after that, which may not bring any news.
+    while let Ok((n, c)) = news.recv_timeout(Duration::from_secs(if all.len() < asks.len() { 20 } else { 2 })) { if let News::Party { name, .. } = n { all.push((name, c)) } }
     drop(ask);
     t.join().unwrap();
     all

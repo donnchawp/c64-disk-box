@@ -1227,6 +1227,21 @@ fn a_show_goes_on_by_itself_in_one_vice() {
 }
 
 #[test]
+fn vice_is_dark_while_a_show_changes_intros() {
+    on_stage(|s| {
+        let w = World::new();
+        let v = at_the_show(s, &w, 1);
+        w.vice_does("listens, dims");
+        v.window.invoke_play_show();
+        s.until("two intros", || watched(&v).len() == 2);
+        v.close();
+        let log = fs::read_to_string(w.at("vice/x64sc.log")).unwrap();
+        let changes: Vec<&str> = log.lines().filter(|l| l.starts_with("autostart") || l.contains("Contrast\" \"0\"") || l.contains("Contrast\" \"70\"")).map(|l| l.split_once(' ').unwrap()).map(|(a, b)| if a == "autostart" { a } else { b }).collect();
+        assert_eq!(changes, ["\"VICIIColorContrast\" \"0\"", "autostart", "\"VICIIColorContrast\" \"70\""], "{log}");
+    })
+}
+
+#[test]
 fn staying_keeps_an_intro_until_next() {
     on_stage(|s| {
         let w = World::new();
