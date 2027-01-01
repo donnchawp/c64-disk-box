@@ -150,6 +150,44 @@ fn what_was_changed_for_a_program_is_put_back() {
 }
 
 #[test]
+fn what_could_not_be_put_back_is_put_back_later() {
+    let (d, off) = (tempfile::tempdir().unwrap(), Arc::new(AtomicBool::new(false)));
+    let m = Pretend { off: off.clone(), ..Default::default() }.on();
+    let (disk, image) = (file(d.path(), "a.d81", b"disk"), file(d.path(), "a.reu", b"memory"));
+    let lost_at_stop = || {
+        let u = Ultimate::new(m.address.clone());
+        u.start(&disk, Some(&image), &|_| {}).unwrap();
+        off.store(true, SeqCst);
+        assert!(u.stop().is_err());
+        off.store(false, SeqCst);
+        u
+    };
+    let back = ["PUT drives/a:remove", "PUT drives/a:set_mode?mode=1541", SETTINGS, "PUT machine:reboot"];
+    lost_at_stop().stop().unwrap();
+    assert!(m.told().ends_with(&back.map(String::from)), "{:?}", m.told());
+    // Or once something else has been run, which changes nothing itself.
+    let next = lost_at_stop().next();
+    start(&next, &file(d.path(), "a.prg", b"program")).unwrap();
+    next.stop().unwrap();
+    assert!(m.told().ends_with(&back.map(String::from)), "{:?}", m.told());
+}
+
+/// The firmware makes it a 1541 for these, but leaves a 1571 alone.
+#[test]
+fn a_drive_that_was_a_1581_is_one_again_after_a_smaller_disk() {
+    let d = tempfile::tempdir().unwrap();
+    for name in ["a.d64", "a.g64"] {
+        for (drive, back) in [(r#"{"enabled":true,"bus_id":8,"type":"1581"}"#, true), (r#"{"enabled":true,"bus_id":8,"type":"1571"}"#, false)] {
+            let m = Pretend { drive, ..Default::default() }.on();
+            let u = Ultimate::new(m.address.clone());
+            start(&u, &file(d.path(), name, b"disk")).unwrap();
+            u.stop().unwrap();
+            assert_eq!(m.told().contains(&"PUT drives/a:set_mode?mode=1581".to_string()), back, "{name} {drive}");
+        }
+    }
+}
+
+#[test]
 fn stopping_while_the_memory_fills_starts_nothing() {
     let (d, m) = (tempfile::tempdir().unwrap(), Pretend::default().on());
     let u = Ultimate::new(m.address.clone());

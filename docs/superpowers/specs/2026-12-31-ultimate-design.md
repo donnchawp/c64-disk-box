@@ -66,7 +66,7 @@ The app checks that the machine answers before something is run on it, in the ba
 |---|---|
 | PRG, CRT, SID | Uploaded to `/v1/runners` |
 | D64 up to 200,000 bytes | `RUN_IMG` on TCP port 64, which mounts, loads and runs. Bigger ones are silently dropped |
-| Bigger D64, and G64, D71, D81 | Upload to `/v1/drives/a:mount`, which also sets the drive type, then send a tiny program to `run_prg` that queues the keys for `LOAD"*",8,1` and `RUN`. After a D71 or D81, Stop puts the drive type back, because a D64 would stay in a 1571 |
+| Bigger D64, and G64, D71, D81 | Upload to `/v1/drives/a:mount`, which also sets the drive type, then send a tiny program to `run_prg` that queues the keys for `LOAD"*",8,1` and `RUN`. If the disk changed the drive type, Stop puts it back: a D71 or D81 usually does, and a D64 or G64 turns a 1581 into a 1541 |
 | Another side | Uploaded to `/v1/drives/a:mount`, with no reset |
 | `.reu` | Switch the expansion on at the right size, fill it through port 64, then run. Put the setting back on Stop. 16 MB takes about 40 seconds, so the bar shows how far it has got, and Stop cancels it *(my call)* |
 | T64 | Not in the first version. It runs in VICE |
@@ -74,6 +74,7 @@ The app checks that the machine answers before something is run on it, in the ba
 - `saves::begin` already makes copies, so the Ultimate starts from any save kept from VICE, and nothing can write to the library. While something that can save is running, the bar says saves aren't kept.
 - Successful answers can have something in their `errors` list, so only the HTTP status counts.
 - A 403 when putting a disk in means the last one still has changes to write, so the app tries again for a few seconds. For anything else it means a wrong password.
+- If Stop doesn't get through, the button stays for one more try. If that fails too the bar can be dismissed, because the Ultimate may be off. What couldn't be put back is remembered, and Stop puts it back after the next thing that runs there.
 - If the app is closed while something runs, the drive type and expansion stay changed until the Ultimate is switched off.
 - Settings are changed in memory only, never with `save_to_flash`.
 

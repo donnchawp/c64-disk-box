@@ -1342,8 +1342,24 @@ fn a_show_ends_if_the_ultimate_goes_away_but_not_if_it_is_soon_back() {
         v.window.invoke_next_intro();
         s.run(9000);
         s.until("the end", || !v.window.get_showing());
-        assert!(v.window.get_status().contains("stopped answering"), "{}", v.window.get_status());
+        // Stopping it goes wrong too, but why it ended still has to be there.
+        s.until("the rest", || v.window.get_status().contains("may still be running"));
+        assert!(v.window.get_status().contains("The show has ended"), "{}", v.window.get_status());
         assert_eq!(said_to_vice(&w, "started"), 0);
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn quitting_during_a_show_leaves_the_intro_running_on_the_ultimate() {
+    on_stage(|s| {
+        let (w, m) = (World::new(), Pretend::default().on());
+        let v = at_the_show_on(s, &w, &m.address, 60);
+        v.window.invoke_play_show();
+        s.until("an intro", || watched(&v).len() == 1);
+        v.close();
+        s.run(300);
+        assert_eq!(m.told(), ["POST runners:run_prg"]);
     })
 }
 
@@ -1583,6 +1599,54 @@ fn vice_stays_shut_if_the_game_may_be_running_on_the_ultimate() {
         // So it can still be stopped.
         v.window.invoke_close_vice();
         s.until("the reset", || m.told().last().unwrap() == "PUT machine:reboot");
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_that_does_not_get_through_can_be_tried_again_once() {
+    on_stage(|s| {
+        use std::sync::atomic::Ordering::SeqCst;
+        let off = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (w, m) = (World::new(), Pretend { off: off.clone(), ..Default::default() }.on());
+        for_the_ultimate(&w, &m.address);
+        let v = run_first(s, &w);
+        let stop = || { v.window.invoke_close_vice(); s.until("the news", || v.window.get_status().contains("may still be running")) };
+        s.until("the disk", || v.window.get_status().contains("aren't kept"));
+        off.store(true, SeqCst);
+        stop();
+        assert!(v.window.get_on_ultimate(), "the button still says Stop");
+        off.store(false, SeqCst);
+        v.window.invoke_close_vice();
+        s.until("the reset", || m.told().last().unwrap() == "PUT machine:reboot");
+        // One that is switched off for good can be dismissed.
+        v.window.global::<Do>().invoke_run(shown(&v)[0].as_str().into());
+        s.until("the disk again", || v.window.get_status().contains("aren't kept"));
+        off.store(true, SeqCst);
+        stop();
+        stop();
+        assert!(!v.window.get_on_ultimate(), "the button says OK");
+        v.window.invoke_close_vice();
+        s.run(500);
+        assert_eq!(v.window.get_status(), "");
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn vice_starts_with_the_first_disk_even_if_another_was_asked_for_meanwhile() {
+    on_stage(|s| {
+        let (w, m) = (World::new(), Pretend { slow: 300, refuses: "run_prg", ..Default::default() }.on());
+        for f in walk(&w.at("lib/Games")) { fs::rename(&f, f.with_extension("d81")).unwrap() }
+        for_the_ultimate(&w, &m.address);
+        let v = run_first(s, &w);
+        s.until("sending", || v.window.get_status().contains("sending"));
+        v.window.invoke_play_file(1);
+        s.until("VICE", || in_vice(&w) == 1);
+        s.run(1500);
+        let log = fs::read_to_string(w.at("vice/x64sc.log")).unwrap();
+        assert!(log.split("-autostart").nth(1).unwrap().contains("side1.d81"), "{log}");
+        assert_eq!((v.window.get_file_index(), m.told().iter().filter(|t| t.contains("mount")).count()), (0, 1));
     })
 }
 
