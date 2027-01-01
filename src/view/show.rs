@@ -78,7 +78,7 @@ impl View {
         let Some(at) = at else { return self.start_show(None, None) };
         if self.away.get() { return self.start_show(None, Some(Trouble::Silent)) }
         self.window.set_show_left("Looking for your Ultimate 64…".into());
-        let (u, id) = (Ultimate::new(at), self.shows.get());
+        let (u, id) = (self.ultimate(at), self.shows.get());
         let asked = u.clone();
         self.ask_ultimate(move || asked.check(false), move |v, there| {
             v.away.set(there == Err(Trouble::Silent));

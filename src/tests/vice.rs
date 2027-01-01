@@ -430,6 +430,8 @@ fn the_setup_chosen_to_replace_the_ultimate_is_used() {
     // A kind that has a VICE setup keeps to it.
     choose_for_kind(&s, Kind::Game, "My VICE").unwrap();
     assert_eq!(name(Kind::Game, "a.d64"), "My VICE");
+    // So does one that nothing was chosen for.
+    assert_eq!(name(Kind::Intro, "a.prg"), "Standard C64");
     remove_setup(&s, "Action Replay").unwrap();
     assert_eq!(name(Kind::Demo, "a.d64"), "Standard C64");
 }
