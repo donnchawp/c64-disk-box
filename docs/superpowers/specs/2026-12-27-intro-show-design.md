@@ -79,6 +79,8 @@ VICE's monitor has an `autostart` command that resets the C64 and runs another p
 
 - Each intro is copied into the app's folder first, and VICE runs the copy. Nothing can write to the library, and odd characters in a file's name can't upset the command.
 - The program is put straight into memory, instead of being loaded from a disk, so it starts in a few seconds.
+- The screen is black while VICE changes intros, so the C64 isn't seen starting again. The picture comes back when the new intro first sets the sound chip's volume, or after 2.5 seconds if it's silent. Of 24 random intros, 22 had their picture by then. This is done with VICE's contrast, which goes back to what it was. A VICE that can't do this switches straight over, and so does the Ultimate.
+- There is no fade. VICE's sound dips every time the app talks to it, so a fade clicks at every step, and turning the volume off first pops instead.
 - It uses the VICE setup chosen for intros in Settings, but never its cartridge *(my call)*. A cartridge such as an Action Replay stops programs from starting by themselves.
 
 ## Finding them

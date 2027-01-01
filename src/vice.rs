@@ -3,7 +3,7 @@ use crate::{model::Kind, sides::{extension, is_tape}, store::Store, ultimate};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
-use std::{collections::hash_map::RandomState, ffi::OsString, hash::{BuildHasher, Hasher}, fs, io::{Read, Write}, net::{TcpListener, TcpStream}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{atomic::{AtomicI32, Ordering}, Arc, LazyLock, Mutex, MutexGuard}, time::{Duration, Instant}};
+use std::{collections::hash_map::RandomState, ffi::OsString, hash::{BuildHasher, Hasher}, fs, io::{Read, Write}, net::{TcpListener, TcpStream}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering}, Arc, LazyLock, Mutex, MutexGuard}, time::{Duration, Instant}};
 
 /// A way of running VICE, or the Ultimate.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -141,16 +141,28 @@ const ONLY_US: &str = "resourceset \"MonitorServer\" \"0\"";
 const QUIET: Duration = Duration::from_millis(250);
 
 enum Line { /** VICE is still starting. */ Waiting, Open(TcpStream), /** It answers something else. */ Taken, Closed }
-struct Link { port: u16, cartridge: bool, patience: Duration, line: Mutex<Line> }
+struct Link { port: u16, cartridge: bool, patience: Duration, line: Mutex<Line>, /** The last that VICE had, other than none. */ contrast: AtomicU32, leaving: AtomicBool }
+
+/// With none of this the picture is black.
+const CONTRAST: &str = "VICIIColorContrast";
+/// What VICE has if nobody changes it.
+const USUAL_CONTRAST: u32 = 1250;
+fn contrast(c: u32) -> String { format!("resourceset \"{CONTRAST}\" \"{c}\"") }
+/// Stops VICE when a program sets the volume of the C64's sound chip. The C64 does that itself when it is reset, from the addresses left out here.
+const FIRST_SOUND: &str = "watch store d418 if (pc < $fd00) || (pc > $fdff)";
+/// How long a program that makes no sound is given before it is seen. Most have something on the screen by then.
+const DARK: Duration = Duration::from_millis(2500);
+/// A sound this soon is from the program before.
+const OLD_SOUND: Duration = Duration::from_millis(250);
 
 /// The one connection to VICE's monitor, kept for as long as VICE runs.
 #[derive(Clone)]
 pub struct Monitor(Arc<Link>);
 impl Monitor {
     /// `cartridge`: the game is on one.
-    pub fn new(port: u16, cartridge: bool) -> Monitor { Monitor(Arc::new(Link { port, cartridge, patience: Duration::from_secs(30), line: Mutex::new(Line::Waiting) })) }
+    pub fn new(port: u16, cartridge: bool) -> Monitor { Monitor(Arc::new(Link { port, cartridge, patience: Duration::from_secs(30), line: Mutex::new(Line::Waiting), contrast: AtomicU32::new(USUAL_CONTRAST), leaving: AtomicBool::new(false) })) }
     /// How long VICE may take to answer the first time.
-    pub fn patient_for(self, patience: Duration) -> Monitor { Monitor(Arc::new(Link { patience, port: self.0.port, cartridge: self.0.cartridge, line: Mutex::new(Line::Waiting) })) }
+    pub fn patient_for(self, patience: Duration) -> Monitor { Monitor(Arc::new(Link { patience, port: self.0.port, cartridge: self.0.cartridge, line: Mutex::new(Line::Waiting), contrast: AtomicU32::new(USUAL_CONTRAST), leaving: AtomicBool::new(false) })) }
     fn line(&self) -> MutexGuard<'_, Line> { self.0.line.lock().unwrap_or_else(|e| e.into_inner()) }
     /// Whether VICE answers something other than this app.
     pub fn taken(&self) -> bool { matches!(*self.line(), Line::Taken) }
@@ -222,11 +234,51 @@ impl Monitor {
     pub fn insert(&self, disk: &Path) -> Result<()> {
         self.ask(&[&format!("attach {} 8", quoted(disk)?)]).map(drop)
     }
-    /// Resets the C64 and runs another program.
-    pub fn autostart(&self, program: &Path) -> Result<()> {
-        if !self.ask(&[&format!("autostart {}", quoted(program)?)])?.contains("(C:$") { bail!("VICE isn't answering") }
+    /// Resets the C64 and runs another program. The picture is black until that makes its first sound, or for as long as DARK, so that the C64 isn't seen starting. Nothing else may talk to VICE meanwhile.
+    ///
+    /// VICE's sound dips every time it is stopped, and would pop if its volume were changed. So there is no fade, and it is stopped only while there is nothing to hear, and once to bring the picture back.
+    pub fn change_to(&self, program: &Path) -> Result<()> {
+        let start = format!("autostart {}", quoted(program)?);
+        let mut line = self.line();
+        let Line::Open(s) = &mut *line else { bail!("VICE isn't answering") };
+        let say = |s: &mut TcpStream, what: &str| -> Result<String> { s.write_all(format!("{what}\n").as_bytes()).context("VICE isn't answering")?; Ok(prompt(s)) };
+        if waiting(s)? { quiet(s); }
+        let mut now = say(s, &format!("resourceget \"{CONTRAST}\""))?;
+        if !now.contains("(C:$") { bail!("VICE isn't answering") }
+        // VICE may greet with a prompt first.
+        if !now.contains(CONTRAST) { now += &prompt(s) }
+        let was = now.split_once(&format!("{CONTRAST}=")).and_then(|n| n.1.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
+        // It is dark already if an earlier try got no further than that.
+        if let Some(c) = was.filter(|c| *c > 0) { self.0.contrast.store(c, Ordering::SeqCst) }
+        if was.is_some() { for c in ["delete", &contrast(0), FIRST_SOUND] { say(s, c)?; } }
+        let started = say(s, &start)?;
+        s.write_all(b"x\n")?;
+        // It says so, but may not show a prompt until it carries on.
+        if started.is_empty() { bail!("VICE isn't answering") }
+        if was.is_none() { return Ok(()) }
+
+        let began = Instant::now();
+        while began.elapsed() < DARK {
+            if self.0.leaving.load(Ordering::SeqCst) { return Ok(()) }
+            if !waiting(s)? { std::thread::sleep(Duration::from_millis(5)); continue }
+            let said = prompt(s);
+            let sound = said.contains("on store");
+            // That was the program before.
+            let heard = sound && began.elapsed() > OLD_SOUND;
+            if heard { say(s, "delete")?; }
+            // A crash stops it too. A prompt by itself is only late.
+            if sound || said.contains("JAM") { s.write_all(b"x\n")? }
+            // The screen is set up just after the sound.
+            if heard { std::thread::sleep(Duration::from_millis(150)); break }
+        }
+        if began.elapsed() >= DARK { say(s, "delete")?; }
+        say(s, &contrast(self.0.contrast.load(Ordering::SeqCst)))?;
+        s.write_all(b"x\n")?;
+        quiet(s);
         Ok(())
     }
+    /// VICE is about to be closed, so nobody needs to wait for a program to start.
+    pub fn give_up(&self) { self.0.leaving.store(true, Ordering::SeqCst) }
     /// VICE only finishes writing a save when the disk or cartridge comes out. The cartridge port is number 32, in hexadecimal.
     pub fn eject(&self) -> Result<()> { self.ask(if self.0.cartridge { &["detach 8", "detach 20"] } else { &["detach 8"] }).map(drop) }
     /// Whether LOAD has finished: READY appears below LOADING on the screen.
@@ -341,6 +393,7 @@ impl Drop for Vice {
     fn drop(&mut self) {
         self.forget();
         if self.has_quit() { return self.monitor.close() }
+        self.monitor.give_up();
         let _ = self.monitor.eject();
         #[cfg(unix)]
         {

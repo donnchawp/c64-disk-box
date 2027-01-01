@@ -313,16 +313,90 @@ fn a_show_starts_programs_by_itself_whatever_the_setup() {
 }
 
 #[test]
-fn the_next_program_is_started_in_the_same_vice() {
-    let (m, h) = fake_monitor("");
-    m.autostart(Path::new("/x/C64 Disk Box/2.prg")).unwrap();
-    assert_eq!(h.join().unwrap(), "autostart \"/x/C64 Disk Box/2.prg\"\nx\n");
+fn a_vice_that_says_nothing_has_not_started_the_next_program() {
+    let (m, _s) = reached(false);
+    assert!(m.change_to(Path::new("/x/2.prg")).is_err());
+}
+
+/// A VICE that says these about its contrast, one after another. Once it changes programs, the old one makes a last sound, and the new one its first after 400 ms. Returns what it was sent.
+fn with_contrast(says: &'static [&'static str]) -> (Monitor, thread::JoinHandle<String>) {
+    let (m, mut s) = reached(false);
+    (m, thread::spawn(move || {
+        let (mut got, mut says) = (String::new(), says.iter());
+        let (mut watches, mut starting) = (false, false);
+        loop {
+            let l = line(&mut s);
+            if l.is_empty() { return got }
+            got += &l;
+            if l == "x\n" {
+                if !std::mem::take(&mut starting) || !watches { continue }
+                for wait in [0, 400] {
+                    thread::sleep(Duration::from_millis(wait));
+                    if s.write_all(b"#1 (Stop on store d418)  255/$0ff\n.C:1003  8D 18 D4  STA $D418\n(C:$1006) ").is_err() { return got }
+                    if wait == 0 { got += &line(&mut s) }
+                }
+                continue
+            }
+            if l.starts_with("resourceget") { s.write_all(says.next().unwrap().as_bytes()).unwrap() }
+            watches = l.starts_with("watch") || watches && l != "delete\n";
+            starting |= l.starts_with("autostart");
+            // The prompt doesn't come after this one until VICE carries on.
+            let _ = s.write_all(if l.starts_with("autostart") { b"autostarting /x/2.prg #0\n" } else { b"(C:$e5cf) " });
+        }
+    }))
+}
+
+/// VICE's sound dips every time it is stopped, and pops if its volume is changed. Until the program makes a sound there is nothing to hear.
+#[test]
+fn the_picture_is_dark_until_the_next_program_makes_a_sound() {
+    let (m, h) = with_contrast(&["VICIIColorContrast=1100\n"]);
+    let asked = Instant::now();
+    m.change_to(Path::new("/x/2.prg")).unwrap();
+    assert!((400..1500).contains(&asked.elapsed().as_millis()), "{:?}", asked.elapsed());
+    drop(m);
+    let sent = h.join().unwrap();
+    let stops: Vec<&str> = sent.split_terminator("x\n").collect();
+    let [start, old, new, light] = stops[..] else { panic!("{sent}") };
+    assert!(start.contains("Contrast\" \"0\"") && start.contains("watch store d418") && start.ends_with("autostart \"/x/2.prg\"\n"), "{sent}");
+    assert_eq!((old, new, light), ("", "delete\n", "resourceset \"VICIIColorContrast\" \"1100\"\n"));
 }
 
 #[test]
-fn a_vice_that_says_nothing_has_not_started_the_next_program() {
-    let (m, _s) = reached(false);
-    assert!(m.autostart(Path::new("/x/2.prg")).is_err());
+fn a_vice_that_cannot_go_dark_still_changes_programs() {
+    let (m, h) = with_contrast(&["Unknown resource.\n"]);
+    m.change_to(Path::new("/x/2.prg")).unwrap();
+    drop(m);
+    assert!(h.join().unwrap().ends_with("\"\nautostart \"/x/2.prg\"\nx\n"));
+}
+
+/// If its answer was missed it is asked again, and by then it is dark already.
+#[test]
+fn a_picture_that_is_already_dark_does_not_stay_so() {
+    let (m, h) = with_contrast(&["VICIIColorContrast=0\n", "VICIIColorContrast=1100\n", "VICIIColorContrast=0\n"]);
+    for _ in 0..3 { m.change_to(Path::new("/x/2.prg")).unwrap() }
+    drop(m);
+    let sent = h.join().unwrap();
+    let lit: Vec<&str> = sent.lines().filter(|l| l.contains("resourceset") && !l.ends_with("\"0\"")).filter_map(|l| l.split('"').nth(3)).collect();
+    assert_eq!(lit, ["1250", "1100", "1100"]);
+}
+
+#[test]
+fn stop_does_not_wait_for_a_program_to_start() {
+    let (m, s) = reached(false);
+    let changing = thread::spawn({ let m = m.clone(); move || m.change_to(Path::new("/x/2.prg")) });
+    let h = thread::spawn(move || {
+        let mut s = s;
+        let mut next = || Some(line(&mut s)).filter(|l| !l.is_empty()).map(|l| if l != "x\n" { let _ = s.write_all(b"VICIIColorContrast=1100\n(C:$e5cf) "); });
+        while next().is_some() {}
+    });
+    thread::sleep(Duration::from_millis(500));
+    assert!(!changing.is_finished());
+    let asked = Instant::now();
+    m.give_up();
+    changing.join().unwrap().unwrap();
+    assert!(asked.elapsed() < Duration::from_millis(300), "{:?}", asked.elapsed());
+    drop(m);
+    h.join().unwrap();
 }
 
 #[cfg(unix)]
