@@ -49,10 +49,8 @@ pub fn choose_for_release(s: &Store, key: &str, name: &str) -> Result<()> { s.pu
 pub fn setup_for(s: &Store, key: &str, kind: Kind, file: &Path) -> Setup { choose(s, key, kind, file, setups(s)) }
 /// What VICE uses when the Ultimate was chosen but can't be used: the one for the kind, or if that is the Ultimate too, the one chosen for this. That one may not load tapes.
 pub fn instead(s: &Store, kind: Kind, file: &Path) -> Setup {
-    let mut all: Vec<Setup> = setups(s).into_iter().filter(|x| !x.ultimate).collect();
-    // The first is used if nothing else was chosen.
-    if !is_tape(file) { if let Some(i) = all.iter().position(|x| x.name == replacement(s).name) { all.swap(0, i) } }
-    choose(s, "", kind, file, all)
+    let own = setup_for(s, "", kind, file);
+    if !own.ultimate { own } else if is_tape(file) { setups(s).swap_remove(0) } else { replacement(s) }
 }
 /// Whether any kind or release is set to run on the Ultimate.
 pub fn wants_ultimate(s: &Store) -> bool { ["kind setup", "release setup"].iter().any(|space| s.all::<String>(space).iter().any(|x| x.1 == ULTIMATE)) }

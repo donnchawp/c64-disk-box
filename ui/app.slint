@@ -145,6 +145,7 @@ export component App inherits Window {
     in property <string> new-cartridge;
     in property <string> settings-message;
     in property <string> ultimate-address;
+    in-out property <string> ultimate-typed;
     in property <string> ultimate-password;
     in property <string> ultimate-message;
     /// The setups that are VICE's, and the one that replaces the Ultimate.
@@ -522,10 +523,10 @@ export component App inherits Window {
                         if settings-message != "": Text { text: settings-message; color: #a02c3c; font-size: 14px; }
                         Rectangle { height: 6px; }
                         Head2 { text: "Ultimate 64"; }
-                        Plain { text: "If you have an Ultimate 64 on your network, programs, cartridges, tunes and .d64 disks can run on it. Save its address, then choose it above or beside Run. If it isn't on, or can't run something, VICE is used instead."; }
+                        Plain { text: "If you have an Ultimate 64 on your network, programs, cartridges, tunes and disks can run on it. Save its address, then choose it above or beside Run. If it isn't on, or can't run something, VICE is used instead."; }
                         HorizontalLayout {
                             spacing: 8px; alignment: start;
-                            ultimate := LineEdit { width: 200px; text: root.ultimate-address; property <string> known: root.ultimate-address; changed known => { self.text = known; } placeholder-text: "Address"; }
+                            ultimate := LineEdit { width: 200px; text <=> root.ultimate-typed; placeholder-text: "Address"; }
                             secret := LineEdit { width: 200px; input-type: password; text: root.ultimate-password; property <string> known: root.ultimate-password; changed known => { self.text = known; } placeholder-text: "Password, if it has one"; }
                             Btn { text: "Save"; clicked => { root.save-ultimate(ultimate.text, secret.text); } }
                             Btn { strong: false; text: "Find it"; clicked => { root.find-ultimate(); } }

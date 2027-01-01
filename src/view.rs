@@ -81,6 +81,8 @@ pub struct View {
     waiting: RefCell<Option<Chosen>>,
     /// Done one at a time and in order, or a late reset could stop what was started after it.
     errands: Sender<Errand>,
+    /// The last one that something was to run on.
+    last: RefCell<Option<Ultimate>>,
     /// The Ultimate didn't answer last time, so VICE is used without waiting for it.
     away: Cell<bool>,
     /// It is being asked whether it's back.
@@ -292,7 +294,7 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
         pictures: RefCell::default(), opened: Instant::now(), asked: RefCell::default(), wanted: RefCell::default(), picks: RefCell::default(),
         in_box: Rows::new(Page::Box, me), in_party: Rows::new(Page::Tiles, me), versions: Rows::new(Page::Versions, me),
         filter: RefCell::new(Filter { recent: true, ..Default::default() }),
-        running: RefCell::default(), port: Arc::default(), turn: Cell::default(), waiting: RefCell::default(), errands, away: Cell::default(), looking_out: Cell::default(), order: RefCell::default(), ordering: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), missing: RefCell::default(),
+        running: RefCell::default(), port: Arc::default(), turn: Cell::default(), waiting: RefCell::default(), errands, last: RefCell::default(), away: Cell::default(), looking_out: Cell::default(), order: RefCell::default(), ordering: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), missing: RefCell::default(),
         search, reader, shared, in_found: Lines::new(Page::Found, me), in_group: RefCell::new(Rc::new(Listing { id: 0, fresh: Cell::default(), lines: Lines::new(Page::Group, me) })), group_lists: Rc::default(), next_list: Cell::new(1),
         looking: RefCell::default(), group: RefCell::default(), family: RefCell::default(), before: RefCell::default(), typed: Cell::default(), fresh: Cell::default(), reading: Cell::default(),
         show: RefCell::default(), shows: Cell::default(), intros: Cell::default(), finding: Cell::default(), watched: RefCell::default(), in_watched: Lines::new(Page::Show, me),
@@ -330,6 +332,8 @@ impl View {
     pub fn close(&self) {
         let elsewhere = self.running.borrow().as_ref().is_some_and(|r| matches!(r.player, Player::Ultimate(_)));
         if elsewhere { self.running.borrow_mut().take(); }
+        if let Some(s) = self.show.borrow_mut().as_mut() { s.on = None }
+        self.window.set_on_ultimate(false);
         self.stop()
     }
 
@@ -1425,18 +1429,24 @@ impl View {
     fn stop(&self) {
         self.port.store(0, Ordering::SeqCst);
         self.turn.set(self.turn.get() + 1);
-        *self.waiting.borrow_mut() = None;
+        let looking = self.waiting.borrow_mut().take().is_some();
+        let on_ultimate = self.window.get_on_ultimate();
         self.window.set_on_ultimate(false);
         let old = self.running.borrow_mut().take().map(|r| r.player);
         let show = self.show.borrow_mut().take();
         // The first intro of a show may still be on its way there.
         let there = match &old { Some(Player::Ultimate(u)) => Some(u.clone()), _ => show.as_ref().and_then(|s| s.on.clone()) };
-        if let Some(u) = there {
+        // The button still says Stop after one that failed. If this fails too it can be dismissed, because the Ultimate may be switched off.
+        let again = there.is_none() && old.is_none() && show.is_none() && !looking && on_ultimate;
+        if let Some(u) = there.or_else(|| self.last.borrow().clone().filter(|_| again)) {
             // It may still be busy sending.
             u.give_up();
-            self.send_errand(move || u.stop(), |v, done| if let Err(t) = done {
+            self.send_errand(move || u.stop(), move |v, done| if let Err(t) = done {
                 // By now something else may be in the bar.
-                if v.running.borrow().is_none() && v.waiting.borrow().is_none() { v.say(&format!("It may still be running: {t}.")) }
+                if v.running.borrow().is_some() || v.waiting.borrow().is_some() { return }
+                // It may say why a show ended.
+                v.say(format!("{} It may still be running: {t}.", v.window.get_status()).trim());
+                v.window.set_on_ultimate(!again)
             })
         }
         // Waits for VICE, so that its disks are complete before they are used again.
@@ -1521,11 +1531,18 @@ impl View {
         self.show_running(c, Player::Vice(vice), copies, &says)
     }
 
+    /// The Ultimate at this address, for running something else on it.
+    fn ultimate(&self, at: Address) -> Ultimate {
+        let mut last = self.last.borrow_mut();
+        let u = match last.as_ref() { Some(u) if *u.at() == at => u.next(), _ => Ultimate::new(at) };
+        *last = Some(u.clone());
+        u
+    }
     /// Runs something on the Ultimate if it is there, and in VICE if not.
     fn try_ultimate(&self, c: Chosen) {
         let Some(at) = ultimate::saved(&self.store).filter(|_| !ultimate::unfit(c.file())) else { return self.use_vice(c, Trouble::Refused) };
         if self.away.get() { return self.use_vice(c, Trouble::Silent) }
-        let (u, disk) = (Ultimate::new(at), is_disk(c.file()));
+        let (u, disk) = (self.ultimate(at), is_disk(c.file()));
         self.window.set_status(format!("{}: looking for your Ultimate 64…", c.release.name).into());
         self.window.set_on_ultimate(true);
         *self.waiting.borrow_mut() = Some(c);
@@ -1541,7 +1558,7 @@ impl View {
     }
     fn start_ultimate(&self, u: Ultimate, c: Chosen) {
         let copies = match self.copies(&c) { Ok(x) => x, Err(e) => { self.window.set_on_ultimate(false); return self.say(&e.to_string()) } };
-        let (first, set_aside, name, image) = (copies.first.clone(), copies.set_aside, c.release.name.clone(), c.image.clone());
+        let (first, set_aside, name, image, index) = (copies.first.clone(), copies.set_aside, c.release.name.clone(), c.image.clone(), c.index);
         self.show_running(c, Player::Ultimate(u.clone()), copies, ": sending it to your Ultimate 64…");
         let (turn, asker, busy, memory) = (self.turn.get(), self.number_opened, name.clone(), image.clone());
         let last = std::cell::Cell::new(0);
@@ -1549,16 +1566,22 @@ impl View {
             let says = format!("{busy}: filling your Ultimate 64's memory… {percent}%");
             tell(asker, move |v| if v.turn.get() == turn { v.window.set_status(says.into()) })
         };
-        self.send_errand(move || u.start(&first, memory.as_deref(), &filled), move |v, done| {
+        let start = move || {
+            let done = u.start(&first, memory.as_deref(), &filled);
+            // VICE takes over, so a disk that was to be swapped in no longer matters.
+            if done.is_err_and(|t| t != Trouble::Lost) { u.give_up() }
+            done
+        };
+        self.send_errand(start, move |v, done| {
             let t = match done {
                 Ok(()) => { v.say_there(); if set_aside { v.window.set_status(format!("{}{NEWER}", v.window.get_status()).into()) } return }
                 Err(Trouble::Lost) => return v.window.set_status(format!("{name} may be running: {}.", Trouble::Lost).into()),
                 Err(t) => t,
             };
-            // It never started, so there is nothing to reset. A disk that was to be swapped in no longer matters.
+            // It never started, so there is nothing to reset.
             let Some(r) = v.running.borrow_mut().take() else { return };
             v.turn.set(v.turn.get() + 1);
-            v.use_vice(Chosen { release: r.release, files: r.files, count: r.disks.len(), index: r.index, memory: r.memory, image, setup: Setup::default(), set_aside }, t)
+            v.use_vice(Chosen { release: r.release, files: r.files, count: r.disks.len(), index, memory: r.memory, image, setup: Setup::default(), set_aside }, t)
         })
     }
     /// Finds out whether the Ultimate is there, for the next time something is run.
@@ -1703,6 +1726,8 @@ impl View {
         kinds.push(row(vice::TAPES, vice::setup_for(&self.store, "", Kind::Other, Path::new("a.tap"))));
         w.set_kind_rows(list(kinds));
         let there = there.map(|a| (a.host, a.password)).unwrap_or_default();
+        // Anything half typed stays, unless another was saved.
+        if w.get_ultimate_address() != there.0 { w.set_ultimate_typed(there.0.as_str().into()) }
         w.set_ultimate_address(there.0.into());
         w.set_ultimate_password(there.1.into());
         let shown = |p: Option<&Path>| p.map(|p| p.display().to_string()).unwrap_or("Not found".into()).into();
@@ -1741,7 +1766,7 @@ impl View {
         self.ask_ultimate(|| ultimate::find(Duration::from_secs(2)), |v, found| {
             let says = match &found[..] {
                 [] => "Nothing answered. Is it on, and on this network? You can type its address instead.".into(),
-                [(at, what)] => { v.window.set_ultimate_address(at.into()); format!("Found {what}. Click Save to use it.") }
+                [(at, what)] => { v.window.set_ultimate_typed(at.into()); format!("Found {what}. Click Save to use it.") }
                 many => format!("Found more than one, so type the address of yours: {}", many.iter().map(|(at, what)| format!("{at} ({what})")).collect::<Vec<_>>().join(", ")),
             };
             v.window.set_ultimate_message(says.into())

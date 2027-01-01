@@ -33,7 +33,7 @@ impl fmt::Display for Trouble {
             Trouble::Lost => "your Ultimate stopped answering",
             Trouble::Stranger => "what's at that address isn't an Ultimate",
             Trouble::Writing => "your Ultimate is still writing to the last disk",
-            Trouble::Old => "your Ultimate needs firmware 3.15 for .g64 disks",
+            Trouble::Old => "your Ultimate can't use this .g64 disk (they need firmware 3.15)",
             Trouble::Refused => "your Ultimate can't use this file",
         })
     }
@@ -56,8 +56,8 @@ const PASSWORD: u16 = 0xff1f;
 /// Run on the C64, this queues the keys that load and start what's on the disk.
 /// `1 PRINT"{clear}{down}{down}LOAD"CHR$(34)"*"CHR$(34)",8,1{home}";`, then `2` pokes Return, RUN and Return into the keyboard buffer, and `3 NEW`.
 const LOADER: &[u8] = b"\x01\x08%\x08\x01\x00\x99\"\x93\x11\x11LOAD\"\xc7(34)\"*\"\xc7(34)\",8,1\x13\";\x00X\x08\x02\x00\x97631,13:\x97632,82:\x97633,85:\x97634,78:\x97635,13:\x97198,5\x00^\x08\x03\x00\xa2\x00\x00\x00";
-/// Drive A becomes what the disk needs, but a 1571 stays one for a .d64, which some of them can't load from.
-const DISKS: [(&str, Option<&str>); 4] = [("d64", None), ("g64", None), ("d71", Some("1571")), ("d81", Some("1581"))];
+/// The drives that each disk goes in. If drive A isn't one of them it becomes one. A 1571 stays one for a .d64, though some of those can't load from it.
+const DISKS: [(&str, &[&str]); 4] = [("d64", &["1541", "1571"]), ("g64", &["1541", "1571"]), ("d71", &["1571"]), ("d81", &["1581"])];
 const SETTINGS: &str = "C64 and Cartridge Settings";
 const EXPANSION: [&str; 2] = ["RAM Expansion Unit", "REU Size"];
 const SIZES: [&str; 8] = ["128 KB", "256 KB", "512 KB", "1 MB", "2 MB", "4 MB", "8 MB", "16 MB"];
@@ -69,7 +69,7 @@ pub fn unfit(file: &Path) -> bool { let kind = extension(file); !is_disk(&kind) 
 pub fn forgets(file: &Path) -> bool { let kind = extension(file); is_disk(&kind) || kind == "crt" }
 
 /// How it was before something needed it to be different.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Before { drive: Option<String>, expansion: Option<[String; 2]> }
 #[derive(Deserialize)]
 struct Drive { enabled: bool, bus_id: u32, #[serde(rename = "type", default)] kind: String }
@@ -82,6 +82,9 @@ impl Ultimate {
         // It is on this network, so never through a proxy.
         Ultimate { at, web: ureq::Agent::config_builder().proxy(None).max_redirects(0).http_status_as_error(false).build().into(), before: Arc::default(), given_up: Arc::default() }
     }
+    pub fn at(&self) -> &Address { &self.at }
+    /// The same one, for running something else. It still knows what hasn't been put back.
+    pub fn next(&self) -> Ultimate { Ultimate { given_up: Arc::default(), ..self.clone() } }
 
     /// Whether it is there and lets us in, and can run a disk if it is to have one.
     pub fn check(&self, disk: bool) -> Done {
@@ -116,12 +119,19 @@ impl Ultimate {
             _ => self.insert(file).map_err(|t| if t == Trouble::Lost { Trouble::Silent } else { t }).and_then(|_| self.upload("runners:run_prg", "prg", LOADER)),
         }
     }
+    /// Mounting changes the drive if the disk doesn't go in it, so notes what it was.
+    fn note_drive(&self, disk: &str) -> Done {
+        let goes_in = |drive: &str| DISKS.iter().any(|(kind, drives)| *kind == disk && drives.contains(&drive));
+        // Some may not say what it is.
+        if let Some(now) = self.drive()?.filter(|d| !d.kind.is_empty() && !goes_in(&d.kind)) { self.before.lock().unwrap().drive.get_or_insert(now.kind); }
+        Ok(())
+    }
     /// Changes the disk in drive A, and the C64 carries on.
     pub fn insert(&self, disk: &Path) -> Done {
-        let Some((kind, drive)) = DISKS.into_iter().find(|d| d.0 == extension(disk)) else { return Err(Trouble::Refused) };
-        if let (Some(drive), Some(now)) = (drive, self.drive()?) {
-            if now.kind != drive { self.before.lock().unwrap().drive.get_or_insert(now.kind); }
-        }
+        let kind = extension(disk);
+        if !is_disk(&kind) { return Err(Trouble::Refused) }
+        if self.given_up() { return Err(Trouble::Lost) }
+        self.note_drive(&kind)?;
         // A disk with changes to write gets the same answer as a wrong password, but the password was right a moment ago. It takes about two seconds.
         for _ in 0..8 {
             let done = self.send(&format!("drives/a:mount?type={kind}"), disk);
@@ -130,7 +140,7 @@ impl Ultimate {
         }
         Err(Trouble::Writing)
     }
-    /// Ends what is running, and undoes what was changed for it.
+    /// Ends what is running, and undoes what was changed for it. What can't be undone now is left for the next time.
     pub fn stop(&self) -> Done {
         let back = self.put_back();
         self.reboot().and(back)
@@ -138,13 +148,13 @@ impl Ultimate {
     /// A reset would leave a cartridge in, and start it again.
     fn reboot(&self) -> Done { self.put("machine:reboot") }
     fn put_back(&self) -> Done {
-        let Before { drive, expansion } = std::mem::take(&mut *self.before.lock().unwrap());
+        let Before { drive, expansion } = self.before.lock().unwrap().clone();
         let drive = drive.map_or(Ok(()), |kind| {
             // The disk in it is for the other kind of drive.
             let _ = self.put("drives/a:remove");
-            self.put(&format!("drives/a:set_mode?mode={kind}"))
+            self.put(&format!("drives/a:set_mode?mode={kind}")).map(|_| self.before.lock().unwrap().drive = None)
         });
-        expansion.map_or(Ok(()), |[on, size]| self.expand(&on, &size)).and(drive)
+        expansion.map_or(Ok(()), |[on, size]| self.expand(&on, &size).map(|_| self.before.lock().unwrap().expansion = None)).and(drive)
     }
 
     /// Gives the C64 a memory expansion with this in it.
@@ -158,7 +168,7 @@ impl Ultimate {
         struct Now { #[serde(rename = "C64 and Cartridge Settings")] all: BTreeMap<String, serde_json::Value> }
         let now: Now = serde_json::from_str(&self.get("configs/C64%20and%20Cartridge%20Settings")?).map_err(|_| Trouble::Refused)?;
         let [Some(on), Some(was)] = EXPANSION.map(|e| now.all.get(e).and_then(|v| v.as_str()).map(String::from)) else { return Err(Trouble::Refused) };
-        self.before.lock().unwrap().expansion = Some([on, was]);
+        self.before.lock().unwrap().expansion.get_or_insert([on, was]);
         self.expand("Enabled", name)?;
         let mut s = self.port()?;
         for at in (0..size).step_by(PART) {
@@ -213,6 +223,7 @@ impl Ultimate {
         Ok(s)
     }
     fn run_disk(&self, disk: &[u8]) -> Done {
+        self.note_drive("d64")?;
         let mut s = self.port()?;
         // It ignores a disk that didn't all arrive.
         s.write_all(&order(RUN_DISK, disk)).map_err(|_| Trouble::Silent)?;
