@@ -94,7 +94,9 @@ fn each_kind_of_file_is_sent_whole_to_what_runs_it() {
     let u = Ultimate::new(m.address.clone());
     // Any byte can turn up in a program, line ends too.
     let bytes: Vec<u8> = (0..=255).chain(*b"\r\n\r\n").collect();
-    for name in ["a \"b\".PRG", "a.sid", "a.d64"] { start(&u, &file(d.path(), name, &bytes)).unwrap() }
+    // Windows doesn't allow quotes in a name.
+    let program = if cfg!(windows) { "a b.PRG" } else { "a \"b\".PRG" };
+    for name in [program, "a.sid", "a.d64"] { start(&u, &file(d.path(), name, &bytes)).unwrap() }
     u.insert(&file(d.path(), "side2.g64", &bytes)).unwrap();
     let want = ["POST runners:run_prg", "POST runners:sidplay", "run disk", "POST drives/a:mount?type=g64"];
     assert_eq!(m.did(), want.map(|w| (w.to_string(), bytes.clone())));
