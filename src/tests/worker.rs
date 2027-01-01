@@ -6,7 +6,7 @@ use std::{fs, io::Write, path::Path, time::{Duration, SystemTime}};
 /// Counts what CSDb would have been asked.
 #[derive(Clone, Default)]
 struct Counted(std::sync::Arc<std::sync::Mutex<usize>>);
-impl Fetch for Counted { fn get(&self, _: &str, _: &str) -> Result<Vec<u8>> { *self.0.lock().unwrap() += 1; Ok(b"<CSDbData><Release><ID>1</ID><ReleaseYear>2026</ReleaseYear></Release></CSDbData>".to_vec()) } }
+impl Fetch for Counted { fn get(&self, _: &str, _: &str) -> Result<Vec<u8>> { *self.0.lock().unwrap() += 1; Ok(format!("<CSDbData><Release><ID>1</ID><ReleaseYear>{}</ReleaseYear></Release></CSDbData>", &crate::capture::day(SystemTime::now())[..4]).into()) } }
 
 struct Down;
 impl Fetch for Down { fn get(&self, _: &str, _: &str) -> Result<Vec<u8>> { bail!("down") } }
