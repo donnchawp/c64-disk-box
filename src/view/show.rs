@@ -89,7 +89,6 @@ impl View {
     fn start_show(&self, on: Option<Ultimate>, why: Option<Trouble>) {
         if let Some(t) = why.filter(|_| self.vice.borrow().is_none()) { return self.end_show(&format!("Intro show: {t}. Choose where VICE is in Settings to watch it there.")) }
         if let Some(s) = self.show.borrow_mut().as_mut() { (s.changing, s.on, s.why) = (false, on, why) }
-        self.window.set_show_left("Choosing an intro…".into());
         self.next_intro()
     }
 
@@ -105,6 +104,7 @@ impl View {
             let to = self.place.borrow().vice().join("Show").join(format!("{}-{}.prg", s.id, s.turn % 2 + 1));
             (s.id, s.shown.clone(), s.now.as_ref().map(|r| r.group.clone()).unwrap_or_default(), to, s.on.clone())
         };
+        self.window.set_show_left("Choosing an intro…".into());
         let (index, monitor, asker) = (self.place.borrow().index(), self.vice_monitor(), self.number_opened);
         let mut rng = Rng(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64);
         let ultimate = on.clone();
@@ -112,7 +112,7 @@ impl View {
             let next = intros::prepare(&index, &lib, &shown, &last, &mut rng, &to).and_then(|n| {
                 let start = || match (&ultimate, &monitor) {
                     (Some(u), _) => u.start(&to, None, &|_| {}).map_err(|t| t.to_string()),
-                    (None, Some(m)) => m.autostart(&to).map_err(|_| "VICE stopped answering".into()),
+                    (None, Some(m)) => m.change_to(&to).map_err(|_| "VICE stopped answering".into()),
                     // The first one starts with VICE itself.
                     (None, None) => Ok(()),
                 };
