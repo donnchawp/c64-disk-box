@@ -1,7 +1,8 @@
 import { Palette, ScrollView, ListView, LineEdit, ComboBox } from "std-widgets.slint";
 import { Tile, Row, Line, GroupLine, ItemLine, PartyLine, MoreLine, YearLink, Disk, DiskBox, C, Do, Btn, Mark, Pick, TileView, BoxView, BarMenu, Link, GroupName, Scan, Choice } from "parts.slint";
+import { Drive, Media, Medium } from "drive.slint";
 import { GameInfo, Near, Maker, GameView, WhichGame, Large } from "game.slint";
-export { Do }
+export { Do, Medium }
 export struct SetupRow { name: string, about: string, fixed: bool }
 export struct KindRow { kind: string, setup: string }
 export struct FileRow { name: string, disk: int }
@@ -126,6 +127,19 @@ export component App inherits Window {
     in property <string> status;
     in property <bool> playing;
     in property <[string]> disks;
+    in property <Media> drive-media;
+    property <bool> drive-full: playing && !showing;
+    property <string> side: disks.length > 1 && file-index < disks.length ? "Disk " + (file-index + 1) : "";
+    /// What is in the drive, in words.
+    out property <string> in-drive: !drive-full ? "" : (drive-media.medium == Medium.cartridge ? "C64: " : drive-media.medium == Medium.tape ? "C2N: " : "1541: ") + drive-media.name + (side != "" ? ", " + side : "");
+    // The bar waits for it to come out.
+    property <bool> emptying;
+    changed drive-full => { emptying = !drive-full; emptied.running = false; emptied.running = emptying; }
+    emptied := Timer { interval: 420ms; running: false; triggered => { root.emptying = false; self.running = false; } }
+    out property <bool> bar-open: status != "" || emptying;
+    // Whether there was room for it while something was running. There is always room once the buttons are gone.
+    property <bool> drive-fits;
+    out property <bool> drive-shown: bar-open && drive-fits && (drive-full || fetching || emptying);
     in property <[string]> files;
     in property <int> file-index;
     in property <string> setup;
@@ -590,20 +604,29 @@ export component App inherits Window {
                     }
                 }
             }
-            if status != "": Rectangle {
+            if bar-open: Rectangle {
                 height: 52px; background: C.ink; clip: true;
+                property <bool> fits: self.width >= buttons.preferred-width + 300px;
+                property <bool> wanted: drive-full || fetching;
+                init => { drive-fits = fits; }
+                changed fits => { if (wanted) { drive-fits = fits; } }
+                changed wanted => { if (wanted) { drive-fits = fits; } }
                 HorizontalLayout {
-                    padding-left: 32px; padding-right: 20px; spacing: 8px;
+                    padding-left: drive-shown ? 140px : 32px; padding-right: 20px; spacing: 8px;
                     Text { text: status; color: white; font-size: 14px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                    if can-type-run: VerticalLayout { alignment: center; Btn { height: 28px; pad: 10px; text: "Type RUN"; clicked => { root.type-run(); } } }
-                    for d[i] in disks: VerticalLayout { alignment: center; Chip { text: d; on: i == file-index; clicked => { root.play-file(i); } } }
-                    if files.length > 0: VerticalLayout { alignment: center; BarMenu { items: files; current: file-index < disks.length ? "Other files" : file-name; chosen(i) => { root.play-file(i + disks.length); } } }
-                    if playing && memory.length > 1: VerticalLayout { alignment: center; BarMenu { items: memory; current: memory-name; chosen(i) => { root.play-memory(i); } } }
-                    if playing && can-fix: VerticalLayout { alignment: center; Chip { text: "Fix disks"; clicked => { root.fix-disks(); } } }
-                    if playing && setup != "": VerticalLayout { alignment: center; BarMenu { width: 150px; items: Do.setups; current: setup; chosen(i) => { root.play-setup(Do.setups[i]); } } }
-                    if showing: VerticalLayout { alignment: center; Chip { text: "Next"; clicked => { root.next-intro(); } } }
-                    VerticalLayout { alignment: center; Chip { text: showing || on-ultimate || fetching ? "Stop" : playing ? "Close VICE" : "OK"; clicked => { root.close-vice(); } } }
+                    buttons := HorizontalLayout {
+                        spacing: 8px;
+                        if can-type-run: VerticalLayout { alignment: center; Btn { height: 28px; pad: 10px; text: "Type RUN"; clicked => { root.type-run(); } } }
+                        for d[i] in disks: VerticalLayout { alignment: center; Chip { text: d; on: i == file-index; clicked => { root.play-file(i); } } }
+                        if files.length > 0: VerticalLayout { alignment: center; BarMenu { items: files; current: file-index < disks.length ? "Other files" : file-name; chosen(i) => { root.play-file(i + disks.length); } } }
+                        if playing && memory.length > 1: VerticalLayout { alignment: center; BarMenu { items: memory; current: memory-name; chosen(i) => { root.play-memory(i); } } }
+                        if playing && can-fix: VerticalLayout { alignment: center; Chip { text: "Fix disks"; clicked => { root.fix-disks(); } } }
+                        if playing && setup != "": VerticalLayout { alignment: center; BarMenu { width: 150px; items: Do.setups; current: setup; chosen(i) => { root.play-setup(Do.setups[i]); } } }
+                        if showing: VerticalLayout { alignment: center; Chip { text: "Next"; clicked => { root.next-intro(); } } }
+                        if status != "": VerticalLayout { alignment: center; Chip { text: showing || on-ultimate || fetching ? "Stop" : playing ? "Close VICE" : "OK"; clicked => { root.close-vice(); } } }
+                    }
                 }
+                if drive-shown: Drive { x: 32px; y: 0; media: { medium: drive-media.medium, name: drive-media.name, side: side, id: drive-media.id + "|" + file-index }; says: in-drive; loaded: drive-full; waiting: fetching; }
             }
         }
     }

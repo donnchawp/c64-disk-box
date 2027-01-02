@@ -2011,3 +2011,64 @@ fn looking_further_back_gives_up_if_the_server_fails_or_repeats_itself() {
         }
     })
 }
+
+#[test]
+fn whatever_runs_goes_into_the_machine_it_was_made_for_and_comes_out_when_it_is_closed() {
+    on_stage(|s| {
+        let w = World::new();
+        let all = [("10", "a.crt", "C64: Game aaa"), ("11", "a.tap", "C2N: Game bbb"), ("12", "a.prg", "1541: Game ccc"), ("13", "a.d64", "1541: Game ddd")];
+        for (i, f, _) in all { let d = w.at(&format!("lib/Games/Game{i}/Grp")); fs::remove_dir_all(&d).unwrap(); super::touch(&d, f) }
+        let v = w.open(Csdb::default());
+        s.until("first disk", || !shown(&v).is_empty());
+        for (i, _, says) in all {
+            v.window.global::<Do>().invoke_run(i.into());
+            s.run(50);
+            assert_eq!((v.window.get_in_drive().as_str(), v.window.get_drive_shown()), (says, true));
+            v.window.invoke_close_vice();
+            s.run(50);
+            assert_eq!((v.window.get_in_drive().as_str(), v.window.get_bar_open()), ("", true), "it is still coming out");
+            s.until("the bar goes away", || !v.window.get_bar_open());
+        }
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn the_drive_has_the_disk_that_is_really_in() {
+    on_stage(|s| {
+        for refuses in ["none", "mount"] {
+            let (w, m) = (World::new(), Pretend { refuses, ..Default::default() }.on());
+            for_the_ultimate(&w, &m.address);
+            let v = run_first(s, &w);
+            s.until("the first side", || v.window.get_status().contains("aren't kept"));
+            assert!(v.window.get_in_drive().ends_with(", Disk 1"), "{}", v.window.get_in_drive());
+            v.window.invoke_play_file(1);
+            assert!(v.window.get_in_drive().ends_with(", Disk 2"), "{}", v.window.get_in_drive());
+            if refuses == "none" { s.run(300) } else { s.until("it says so", || v.window.get_status().contains("Couldn't change")) }
+            assert!(v.window.get_in_drive().ends_with(if refuses == "none" { ", Disk 2" } else { ", Disk 1" }), "{}", v.window.get_in_drive());
+            v.window.invoke_close_vice();
+            s.run(100);
+        }
+    })
+}
+
+#[test]
+fn the_drive_makes_way_for_the_name_in_a_narrow_window() {
+    on_stage(|s| {
+        let w = World::new();
+        let v = w.open(Csdb::default());
+        s.until("first disk", || !shown(&v).is_empty());
+        v.window.global::<Do>().invoke_run("10".into());
+        s.run(50);
+        assert!(v.window.get_drive_shown());
+        s.0.set_size(PhysicalSize::new(780, 860));
+        s.run(100);
+        let narrow = v.window.get_drive_shown();
+        // With the buttons gone there would be room, but nothing should appear now.
+        v.window.invoke_close_vice();
+        s.run(50);
+        let closing = v.window.get_drive_shown();
+        s.0.set_size(PhysicalSize::new(1200, 860));
+        assert_eq!((narrow, closing), (false, false));
+    })
+}

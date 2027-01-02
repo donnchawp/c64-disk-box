@@ -7,7 +7,7 @@ use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Pat
 #[allow(clippy::all, dead_code)]
 mod ui { slint::include_modules!(); }
 pub use ui::{App as Window, Do, GroupList, Line, Page, Scan, Tile};
-use ui::{Disk, DiskBox, FileRow, KindRow, Row, SetupRow, YearLink};
+use ui::{Disk, DiskBox, FileRow, KindRow, Media, Medium, Row, SetupRow, YearLink};
 
 mod fresh;
 mod game;
@@ -1661,6 +1661,8 @@ impl View {
         w.set_memory_name(image.as_deref().map(file_name).unwrap_or_default().into());
         w.set_setup(if tune { "" } else { setup.name.as_str() }.into());
         w.set_playing(true);
+        let medium = if crate::sides::is_tape(&files[index]) { Medium::Tape } else if crate::sides::extension(&files[index]) == "crt" { Medium::Cartridge } else { Medium::Disk };
+        w.set_drive_media(Media { medium, name: r.name.as_str().into(), id: r.key.as_str().into(), side: Default::default() });
         *self.running.borrow_mut() = Some(Running { release: r, player, files, disks: copies.disks, index, memory, started: Instant::now() });
     }
 
