@@ -71,8 +71,9 @@ pub fn boxes(s: &Store, search: &str) -> Vec<DiskBox> {
     out
 }
 
+/// A pick from the charts goes by its name here, because its key can change while the disk is open.
 fn mixed_key(version: &str, d: &Disc) -> String {
-    format!("{version}|{}", d.picks.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join(","))
+    format!("{version}|{}", d.picks.iter().map(|p| d.extra.iter().find(|r| r.key == p.key).map_or(p.key.as_str(), |r| r.name.as_str())).collect::<Vec<_>>().join(","))
 }
 
 /// Competitions used to go by their name and the update they came in. Now it is their name and year.
@@ -93,6 +94,23 @@ pub fn bring_up_to_date(s: &Store) -> Result<()> {
         s.remove(DISCS, &key)?;
     }
     Ok(())
+}
+
+/// Looks up picks from the charts again, because those folders are renumbered by every update. Gives those that have moved.
+pub fn find_again(s: &Store, now: &dyn Fn(&str) -> Option<Release>) -> Result<Vec<Release>> {
+    let mut moved = vec![];
+    let mut look = |d: &mut Disc| {
+        let before = moved.len();
+        for r in &mut d.extra {
+            let Some(n) = now(&r.key).filter(|n| n.entries != r.entries) else { continue };
+            r.entries = n.entries;
+            moved.push(r.clone())
+        }
+        moved.len() > before
+    };
+    for (key, d) in s.all::<Disc>("disc") { if !d.extra.is_empty() { s.change("disc", &key, &mut look)? } }
+    for (key, k) in s.all::<Kept>(DISCS) { if !k.disc.extra.is_empty() { s.change(DISCS, &key, |k: &mut Kept| look(&mut k.disc))? } }
+    Ok(moved)
 }
 
 /// Follows releases that are now known by another key, usually because CSDb's number for them has turned up.
@@ -118,14 +136,17 @@ pub fn follow(s: &Store, new_key: &dyn Fn(&str) -> Option<String>) -> Result<Vec
         s.put("disk in use", &copy, &out)?;
         moved.push((key, new));
     }
-    // Old disks hold their own releases. The worker or the window may change them meanwhile.
+    // Old disks hold their own releases, and mixed disks those that are from the charts. The worker or the window may change them meanwhile.
     let olds: Vec<(&str, String, Disc, Vec<Release>)> = s.all::<OldDisk>(OLD).into_iter().map(|(k, d)| (OLD, k, d.disc, d.releases))
-        .chain(s.all::<Kept>(DISCS).into_iter().map(|(k, d)| (DISCS, k, d.disc, d.releases)).filter(|d| !d.3.is_empty())).collect();
+        .chain(s.all::<Kept>(DISCS).into_iter().map(|(k, d)| (DISCS, k, d.disc, d.releases)))
+        .chain(s.all::<Disc>("disc").into_iter().map(|(k, d)| ("disc", k, d, vec![]))).filter(|d| !d.3.is_empty() || !d.2.extra.is_empty()).collect();
     for (space, key, disc, releases) in olds {
-        let new: HashMap<String, String> = releases.iter().map(|r| &r.key).chain(&disc.seen).filter_map(|k| Some((k.clone(), new_key(k)?))).collect();
+        // The other picks on a mixed disk are found in their update's list, which keeps the keys it had.
+        let keys: Vec<&String> = if disc.extra.is_empty() { releases.iter().map(|r| &r.key).chain(&disc.seen).collect() } else { disc.extra.iter().map(|r| &r.key).collect() };
+        let new: HashMap<String, String> = keys.into_iter().filter_map(|k| Some((k.clone(), new_key(k)?))).collect();
         if new.is_empty() { continue }
         let rename = |disc: &mut Disc, releases: &mut Vec<Release>| {
-            for r in releases {
+            for r in releases.iter_mut().chain(&mut disc.extra) {
                 let Some(n) = new.get(&r.key) else { continue };
                 r.key = n.clone();
                 r.id = n.parse().ok().or(r.id);
@@ -135,8 +156,12 @@ pub fn follow(s: &Store, new_key: &dyn Fn(&str) -> Option<String>) -> Result<Vec
             disc.seen = disc.seen.drain().map(|k| new.get(&k).cloned().unwrap_or(k)).collect();
             true
         };
-        if space == OLD { s.change(space, &key, |d: &mut OldDisk| rename(&mut d.disc, &mut d.releases))? } else { s.change(space, &key, |k: &mut Kept| rename(&mut k.disc, &mut k.releases))? }
-        moved.extend(releases.iter().filter_map(|r| Some((r.key.clone(), new.get(&r.key)?.clone()))));
+        match space {
+            OLD => s.change(space, &key, |d: &mut OldDisk| rename(&mut d.disc, &mut d.releases))?,
+            DISCS => s.change(space, &key, |k: &mut Kept| rename(&mut k.disc, &mut k.releases))?,
+            _ => s.change(space, &key, |d: &mut Disc| rename(d, &mut vec![]))?,
+        };
+        moved.extend(releases.iter().chain(&disc.extra).filter_map(|r| Some((r.key.clone(), new.get(&r.key)?.clone()))));
     }
     // Everything else the person has decided about a release. Saves also name the file.
     for space in ["release setup", "disks", "saved disk", "game of"] {

@@ -86,7 +86,7 @@ fn competition_stars_from_older_versions_are_kept() {
 /// Saves a disk of one demo from 1988.
 fn old_disk(s: &Store, made: u64, name: &str) -> Release {
     let r = Release { key: format!("0|{name}|light"), id: None, name: name.into(), group: "Light".into(), year: 1988, kind: Kind::Demo, entries: vec![] };
-    let disc = Disc { picks: vec![Pick { key: r.key.clone(), reason: "Wildcard".into(), versions: 1, ..Default::default() }], seen: [r.key.clone(), "game commando".into()].into() };
+    let disc = Disc { picks: vec![Pick { key: r.key.clone(), reason: "Wildcard".into(), versions: 1, ..Default::default() }], seen: [r.key.clone(), "game commando".into()].into(), ..Default::default() };
     s.put(OLD, "1988", &OldDisk { made, disc, releases: vec![r.clone()] }).unwrap();
     r
 }
@@ -118,6 +118,24 @@ fn an_old_disk_follows_a_pick_whose_key_changes() {
     assert!(starred(&s, &What::Old(1988)));
     let k = s.all::<Kept>(DISCS).remove(0).1;
     assert_eq!((k.disc, k.releases), (now.disc, now.releases));
+}
+
+#[test]
+fn a_mixed_disk_follows_its_pick_from_the_charts() {
+    let (_d, s) = store();
+    let r = old_disk(&s, 1, "charted");
+    s.add(&crate::capture::Captured { version: "5.1.2".into(), collection: "CSDB-demos".into(), seen: "2026-12-26".into(), entries: vec![] }).unwrap();
+    s.put("disc", "5.1.2", &Disc { extra: vec![r.clone()], seen: ["1|gem|grp".to_string()].into(), ..mixed(&["1|gem|grp", &r.key]) }).unwrap();
+    star_mixed(&s, "5.1.2").unwrap();
+    let star = s.all::<Kept>(DISCS).remove(0).0;
+    // The rest are found in their update's list, which keeps the old key.
+    follow(&s, &|k| if k == r.key { Some("555".into()) } else { (k == "1|gem|grp").then(|| "900".into()) }).unwrap();
+    let now: Disc = s.get("disc", "5.1.2").unwrap();
+    assert_eq!((now.picks[1].key.as_str(), now.extra[0].key.as_str(), now.extra[0].id), ("555", "555", Some(555)));
+    assert_eq!((now.picks[0].key.as_str(), now.seen.contains("1|gem|grp")), ("1|gem|grp", true));
+    assert!(starred(&s, &What::Mixed("5.1.2".into())));
+    // It may be open, so it keeps its own name.
+    assert_eq!(s.all::<Kept>(DISCS).into_iter().map(|(k, d)| (k, d.disc)).collect::<Vec<_>>(), [(star, now)]);
 }
 
 #[test]

@@ -12,6 +12,9 @@ pub struct Disc {
     pub picks: Vec<Pick>,
     /// Everything already picked from this update, so another disc is different.
     pub seen: HashSet<String>,
+    /// Picks that didn't come in the update.
+    #[serde(default)]
+    pub extra: Vec<Release>,
 }
 
 /// Where the picker checks a release before choosing it.
@@ -40,7 +43,7 @@ fn year_of(date: &str) -> i32 { date.get(..4).and_then(|y| y.parse().ok()).unwra
 
 /// One demo and two games. A slot is only left empty if nothing at all fits it.
 pub fn make_disc(all: &[Release], liked: &HashSet<String>, seen: &HashSet<String>, source: &mut dyn Source, today: &str, rng: &mut Rng) -> Disc {
-    let mut disc = Disc { picks: vec![], seen: seen.clone() };
+    let mut disc = Disc { seen: seen.clone(), ..Default::default() };
     let top = |r: &Release| r.rating_hint().is_some_and(|s| s >= 8);
     let fan = |r: &Release| liked.contains(&r.group);
     let any = |_: &Release| true;

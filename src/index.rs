@@ -371,6 +371,16 @@ impl Index {
 
     // Titles for competition entries
 
+    fn some(&self, which: &str, with: impl rusqlite::Params) -> Result<Vec<Release>> {
+        let mut q = self.0.prepare_cached(&format!("SELECT key, kind, name, grp, year, id, places, 1, family FROM releases WHERE {which}"))?;
+        let all = q.query_map(with, |r| Ok(item(r).ok()))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(all.into_iter().flatten().map(|i| i.release).collect())
+    }
+    pub fn by_key(&self, key: &str) -> Option<Release> { self.some("key = ?", [key]).ok()?.pop() }
+    /// Every release of this kind with this name.
+    pub fn by_name(&self, name: &str, kind: Kind) -> Result<Vec<Release>> { self.some("plain = ? AND kind = ?", params![plain_or(name), kind as i64]) }
+    /// Every release of this kind with a folder in this collection.
+    pub fn all_in(&self, collection: &str, kind: Kind) -> Result<Vec<Release>> { self.some("kind = ? AND instr(places, ?) > 0", params![kind as i64, format!("[\"{collection}\",")]) }
     /// The release that a folder belongs to.
     pub fn release_at(&self, collection: &str, path: &str) -> Option<Release> {
         self.0.query_row("SELECT r.key, r.kind, r.name, r.grp, r.year, r.id, r.places, 1, r.family FROM keys k JOIN releases r ON r.key = k.key WHERE k.collection = ? AND k.short = ?", [collection, &short(collection, path)], |r| Ok(item(r).ok())).optional().ok()??.map(|i| i.release)

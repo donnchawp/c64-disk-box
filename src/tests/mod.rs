@@ -1,4 +1,5 @@
 mod assembly;
+mod charts;
 mod csdb;
 mod dates;
 mod discs;

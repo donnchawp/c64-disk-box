@@ -221,7 +221,7 @@ export component TileView inherits Rectangle {
     if tile.versions <= 1: Mark { x: 168px; y: 139px; shape: "★"; on: tile.starred; lit: #c08a00; label: "Favourite " + tile.name; tip: tile.starred ? "Remove from favourites" : "Add to favourites"; clicked => { Do.star(tile.key); } }
     if tile.on-csdb: Mark { x: 143px; y: 139px; shape: "↗"; unlit: C.blue; label: "Open " + tile.name + " on CSDb"; tip: "Open on CSDb"; clicked => { Do.visit(tile.key); } }
     // The group is shortened before the date is.
-    when := Text { x: who.x + who.width + (who.width > 0 ? 8px : 0px); y: 161px; text: tile.date; font-size: 13px; color: C.quiet; }
+    when := Text { x: tile.group != "" ? who.width + 8px : 0px; y: 161px; text: tile.date; font-size: 13px; color: C.quiet; }
     who := GroupName { x: 0; y: 161px; width: min(self.preferred-width, 156px - when.preferred-width); height: self.preferred-height; name: tile.group; }
     if tile.group != "" && tile.versions <= 1: Mark { x: 168px; y: 160px; shape: "♥"; on: tile.liked; lit: #b3364a; label: "Like " + tile.group; tip: tile.liked ? "Stop picking more from " + tile.group : "Pick more from " + tile.group; clicked => { Do.like(tile.group); } }
 }

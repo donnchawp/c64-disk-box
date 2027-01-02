@@ -448,7 +448,7 @@ fn a_fetched_release_can_still_be_run_while_its_update_is_arriving() {
     fs::remove_dir_all(w.at("lib/Demos/New")).unwrap();
     w.keeper().look(SystemTime::now());
     served(&w, vec![Ask::Show(vec![fresh_release()]), Ask::Fresh { more: false }], |n| matches!(n, News::Fresh(_)));
-    assert_eq!(w.keeper().store.get::<bool>("empty", "7"), Some(false));
+    assert_eq!(w.keeper().store.get::<bool>(crate::fresh::empty(&fresh_release()), "7"), Some(false));
 }
 
 /// Without its list, all there is to go by is the folder's name.

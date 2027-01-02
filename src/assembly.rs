@@ -1,10 +1,10 @@
 //! CSDb's numbers for releases, from Assembly64's own server.
-use crate::{fresh::{File as Listed, Item as New, PAGE}, csdb::{contact, now, Fetch, Kept, Manners, MONTH}, index::plain, model::{Kind, Release}, party::holds_parties, store::Store};
+use crate::{charts::{Chart, Placed}, fresh::{File as Listed, Item as New, PAGE}, csdb::{contact, now, Fetch, Kept, Manners, MONTH}, index::plain, model::{Kind, Release}, party::holds_parties, store::Store};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::{collections::{HashMap, HashSet}, fs::{self, File}, path::PathBuf, sync::Arc, time::Duration};
 
-const SERVER: &str = "https://hackerswithstyle.se/leet/search";
+const SERVER: &str = "https://hackerswithstyle.se/leet";
 /// The most answers to ask for at once. If all are used, there may be more.
 const MOST: usize = 50;
 /// Where the numbers are kept. A release's own key never changes because of one.
@@ -87,7 +87,7 @@ impl Assembly {
     fn ask(&mut self, store: &Store, fetch: &impl Fetch, query: &str) -> Result<Arc<Answer>> {
         if let Some(a) = self.lately.get(query) { return Ok(a.clone()) }
         let safe: String = query.bytes().map(|b| if b.is_ascii_alphanumeric() || b":.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-        let answer = self.get(store, fetch, &format!("aql/0/{MOST}?query={safe}"), read)?;
+        let answer = self.get(store, fetch, &format!("search/aql/0/{MOST}?query={safe}"), read)?;
         if self.lately.len() >= 200 { self.lately.clear() }
         let a = Arc::new(answer);
         self.lately.insert(query.into(), a.clone());
@@ -111,7 +111,7 @@ impl Assembly {
     pub fn latest(&mut self, store: &Store, fetch: &impl Fetch, from: usize) -> Result<(Vec<New>, usize)> {
         #[derive(Deserialize)]
         struct Raw { id: String, name: Option<String>, group: Option<String>, released: Option<String>, updated: Option<String>, category: u32, #[serde(rename = "aiContent", default)] ai: bool }
-        self.get(store, fetch, &format!("aql/{from}/{PAGE}?query=repo:csdb%20latest:1month"), |reply| {
+        self.get(store, fetch, &format!("search/aql/{from}/{PAGE}?query=repo:csdb%20latest:1month"), |reply| {
             let all: Vec<Raw> = serde_json::from_slice(reply)?;
             let count = all.len();
             Ok((all.into_iter().filter_map(|r| {
@@ -120,14 +120,28 @@ impl Assembly {
             }).collect(), count))
         })
     }
+    /// A chart, in order. One that can't be used leaves a gap.
+    pub fn chart(&mut self, store: &Store, fetch: &impl Fetch, chart: Chart) -> Result<Vec<Placed>> {
+        #[derive(Deserialize)]
+        struct Raw { id: String, name: Option<String>, category: u32, #[serde(rename = "siteRating")] score: Option<f32> }
+        // Read afterwards, because a chart that is no use doesn't mean the server is in trouble.
+        let reply = self.get(store, fetch, &format!("charts/{}", chart.name()), |reply| Ok(reply.to_vec()))?;
+        let all: Vec<Raw> = serde_json::from_slice(&reply).context("the chart it sent can't be read")?;
+        let places: Vec<Placed> = all.into_iter().zip(1..).filter_map(|(r, place)| {
+            kind_of(r.category)?;
+            Some(Placed { place, score: r.score, id: Some(r.id.parse().ok()?), category: r.category, name: r.name?, release: None })
+        }).collect();
+        if places.is_empty() { anyhow::bail!("the chart it sent is empty") }
+        Ok(places)
+    }
     /// The files of a release.
     pub fn files(&mut self, store: &Store, fetch: &impl Fetch, category: u32, id: u32) -> Result<Vec<Listed>> {
         #[derive(Deserialize)]
         struct Raw { #[serde(rename = "contentEntry")] all: Vec<Listed> }
-        self.get(store, fetch, &format!("entries/{id}/{category}"), |reply| Ok(serde_json::from_slice::<Raw>(reply)?.all))
+        self.get(store, fetch, &format!("search/entries/{id}/{category}"), |reply| Ok(serde_json::from_slice::<Raw>(reply)?.all))
     }
     pub fn file(&mut self, store: &Store, fetch: &impl Fetch, category: u32, id: u32, file: u32) -> Result<Vec<u8>> {
-        self.get(store, fetch, &format!("bin/{id}/{category}/{file}"), |reply| Ok(reply.to_vec()))
+        self.get(store, fetch, &format!("search/bin/{id}/{category}/{file}"), |reply| Ok(reply.to_vec()))
     }
 
     fn ours(&mut self) -> bool {
@@ -144,4 +158,6 @@ impl Assembly {
 
 /// Every number found so far.
 pub fn numbers(store: &Store) -> HashMap<String, u32> { store.all::<Kept<Option<u32>>>(NUMBERS).into_iter().filter_map(|(key, k)| Some((key, k.value?))).collect() }
+/// Keeps a number that was found some other way.
+pub fn remember_number(store: &Store, key: &str, id: u32) -> Result<()> { store.put(NUMBERS, key, &Kept { asked: now(), value: Some(id) }) }
 pub fn known_number(store: &Store, key: &str) -> Option<u32> { store.get::<Kept<Option<u32>>>(NUMBERS, key)?.value }

@@ -2,7 +2,7 @@
 
 I used to swap C64 disks with friends years ago. These days I use [Assembly64](https://assembly64.hackerswithstyle.se/assembly/index.html), and it has more C64 stuff than I'll ever get through, but when it updates I find it hard to see what's new.
 
-So this makes me new disks. Every time Assembly64 updates you get a mixed disk with one demo, two games and a note, like a friend used to send. Click a picture and it runs in [VICE](https://vice-emu.sourceforge.io/), or on an Ultimate 64 if you have one.
+So this makes me new disks. Every time Assembly64 updates you get a mixed disk with a new demo, two games, a favourite from CSDb's charts and a note, like a friend used to send. Click a picture and it runs in [VICE](https://vice-emu.sourceforge.io/), or on an Ultimate 64 if you have one.
 
 If you don't fancy what's on it, click **Make me another disk** and you'll get a different demo and games from the same update. Everything else that arrived is in the box behind the disk, if you'd rather look through it all yourself.
 
@@ -28,6 +28,7 @@ The first time you open it, macOS will ask if it can use your Documents folder, 
 
 - **What's new** on the left has everything from the latest Assembly64 update: a mixed disk, and any competitions that got new entries. The next update takes its place, so star a disk if you want to keep it.
 - **Just released** lists what's been added to Assembly64 since your last update. Click one and it runs. There's more about that below.
+- **Charts** has the best rated demos, one-file demos, graphics and music on CSDb, 200 of each, with their scores.
 - **★** keeps a release, or a whole disk, in your favourites.
 - **♥** is for groups. If you like a group, new disks will try to include one of their games.
 - **Click a group's name** anywhere to see everything of theirs in your library.
@@ -124,7 +125,7 @@ The app only asks for what you're looking at, one request at a time with a secon
 
 To get a screenshot, the app needs the release's number on CSDb, and your library only has those for the latest update. For everything else it asks Assembly64's server, which Scooby kindly let me use. It sends the name and group of the release you're looking at, and nothing about you. That's one request at a time with a second between them too, and it isn't asked for those numbers until you've added your e-mail address.
 
-The list in **Just released** comes from that server as well, and so do the files when you run something from it. So it can tell what was run, but not who you are. You don't need an e-mail address for that, but there won't be any screenshots without one.
+The list in **Just released** and the **Charts** come from that server as well. So do the files when you run something from them that isn't in your library. So it can tell what was fetched, but not who you are. You don't need an e-mail address for that, but there won't be any screenshots without one.
 
 If it can't be sure which release is the right one, you won't get a screenshot. I'd rather that than the wrong picture.
 
@@ -137,7 +138,7 @@ Everything is in `~/Documents/C64 Disk Box`:
 - `Data` has your boxes, stars, setups and settings, and that includes your e-mail address. The search index, `library.db`, is in there too. It's about 300MB for a full library.
 - `Pictures` has the screenshots from CSDb.
 - `Saves` has any disks that a game saved to.
-- `Downloads` has the files of anything you ran from **Just released**, until an update brings them.
+- `Downloads` has the files of anything you ran from **Just released** or **Charts** that wasn't in your library, until an update brings them.
 - `VICE` has working files for the VICE that's running, and the default settings in `standard.ini`. Delete that one if you want to start again with a standard C64.
 
 You can move it all to another folder in **Settings → Your disks**. The only thing kept anywhere else is a note of where that folder is, in `~/.config/c64-disk-box/location`. To back it up, quit the app and copy the folder.

@@ -1,5 +1,5 @@
 //! Everything slow: watching for updates, making discs and asking CSDb.
-use crate::{assembly::{known_number, Assembly}, capture::{day, read_zip, Captured}, csdb::{now, remembered, screenshot_name, Absent, Csdb, Event, Fetch, Linked}, fresh::{self, is_fresh, Fetching, List}, discs::{competitions, make_disc, Disc, Rng, Source}, index::Index, library::{new_titles, Library, Snapshot, GAMES}, model::{merge, Details, Entry, Kind, Release}, old::choose, party::{competition, entrants, holds_parties, same_name, spot, Entrant}, place::{self, Place}, shelf::{OldDisk, OLD}, store::{version_number, Store}};
+use crate::{assembly::{known_number, Assembly}, capture::{day, read_zip, Captured}, charts::{self, Chart, Listed}, csdb::{now, remembered, screenshot_name, Absent, Csdb, Event, Fetch, Linked}, fresh::{self, is_fresh, Fetching, List}, discs::{competitions, make_disc, Disc, Pick, Rng, Source}, index::Index, library::{new_titles, Library, Snapshot, GAMES}, model::{merge, Details, Entry, Kind, Release}, old::choose, party::{competition, entrants, holds_parties, same_name, spot, Entrant}, place::{self, Place}, shelf::{self, OldDisk, OLD}, store::{version_number, Store}};
 use anyhow::{bail, Context, Result};
 use std::{collections::{HashMap, HashSet, VecDeque}, fs, path::{Path, PathBuf}, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
 
@@ -24,6 +24,10 @@ pub enum News {
     Linked { year: i32, name: String, result: Result<(), String> },
     /// The list of what was just released has been checked, or why it couldn't be.
     Fresh(Result<(), String>),
+    /// The same for a chart.
+    Chart { chart: Chart, /** Nothing if it was only looked for in the library. */ result: Option<Result<(), String>> },
+    /// Releases on disks that have moved in the library.
+    Found(Vec<Release>),
     /// One of a release's files is on its way.
     Fetching { key: String, at: usize, of: usize },
     /// A release's files are here, or why not.
@@ -52,6 +56,10 @@ pub enum Ask {
     Library(Library),
     /// Checks what was just released, or reads on.
     Fresh { more: bool },
+    /// Asks for a chart.
+    Chart(Chart),
+    /// Looks for what is in the charts in the library again.
+    FindCharts,
     /// Gets the files of something that was just released, ahead of anything else.
     Fetch(Release),
     /// Nobody is waiting for those files any more.
@@ -98,6 +106,8 @@ pub struct Keeper<F: Fetch> {
     pub pictures: PathBuf,
     /// Files of what was just released.
     downloads: PathBuf,
+    /// Where everything in the library is listed.
+    index: PathBuf,
     read: HashMap<PathBuf, (SystemTime, u64)>,
     updating: bool,
     /// Collections last reported as missing.
@@ -108,7 +118,7 @@ pub struct Keeper<F: Fetch> {
 
 impl<F: Fetch> Keeper<F> {
     pub fn new(store: Store, library: Option<Library>, csdb: Csdb<F>, updates: PathBuf, pictures: PathBuf) -> Self {
-        Keeper { store, library, assembly: Assembly::new(csdb.gap), csdb, updates, downloads: pictures.with_file_name(place::DOWNLOADS), pictures, read: HashMap::new(), updating: false, missing: vec![], recheck: true }
+        Keeper { store, library, assembly: Assembly::new(csdb.gap), csdb, updates, downloads: pictures.with_file_name(place::DOWNLOADS), index: Place(pictures.parent().unwrap_or(Path::new("")).into()).index(), pictures, read: HashMap::new(), updating: false, missing: vec![], recheck: true }
     }
 
     /// Checks for updates. Called every few seconds.
@@ -199,7 +209,8 @@ impl<F: Fetch> Keeper<F> {
         let liked: HashSet<String> = self.store.all::<bool>("liked").into_iter().map(|l| l.0).collect();
         let seen = self.store.get::<Disc>("disc", version).unwrap_or_default().seen;
         let mut rng = Rng(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1));
-        let disc = make_disc(&all, &liked, &seen, self, &today, &mut rng);
+        let mut disc = make_disc(&all, &liked, &seen, self, &today, &mut rng);
+        self.add_from_charts(&mut disc, &mut rng);
         // If the drive went away meanwhile, everything looked empty.
         if !connected(self) { bail!("the library isn't connected") }
         self.find_parties(version);
@@ -230,8 +241,8 @@ impl<F: Fetch> Keeper<F> {
         if is_fresh(r) {
             let format = fresh::shelf(&self.downloads).format(r);
             // Nothing is known until its files have been fetched.
-            if format.is_empty() || self.store.get::<bool>("empty", &r.key) == Some(false) && self.store.get::<String>("format", &r.key).as_ref() == Some(&format) { return false }
-            return self.store.put("format", &r.key, &format).and_then(|_| self.store.put("empty", &r.key, &false)).is_ok()
+            if format.is_empty() || self.store.get::<bool>(fresh::empty(r), &r.key) == Some(false) && self.store.get::<String>("format", &r.key).as_ref() == Some(&format) { return false }
+            return self.store.put("format", &r.key, &format).and_then(|_| self.store.put(fresh::empty(r), &r.key, &false)).is_ok()
         }
         let empty = !self.has_files(r);
         // With the drive unplugged, everything looks empty.
@@ -249,9 +260,43 @@ impl<F: Fetch> Keeper<F> {
         let (page, read) = self.assembly.latest(&self.store, &self.csdb.fetch, if more { list.read } else { 0 })?;
         list.add(page, read, !more);
         // Files may have turned up since.
-        for i in &list.items { let key = i.id.to_string(); if self.store.get::<bool>("empty", &key) == Some(true) { self.store.remove("empty", &key)? } }
+        for i in &list.items { let key = i.id.to_string(); if self.store.get::<bool>("absent", &key) == Some(true) { self.store.remove("absent", &key)? } }
         if !more { list.asked = now() }
         list.save(&self.store)
+    }
+
+    /// Asks for a chart if `ask`, and finds what is in it in the library.
+    pub fn check_chart(&mut self, chart: Chart, ask: bool) -> Result<()> {
+        let answer = ask.then(|| self.assembly.chart(&self.store, &self.csdb.fetch, chart)).transpose();
+        let mut list = Listed::load(&self.store, chart);
+        let result = answer.map(|a| if let Some(places) = a { list = Listed { asked: now(), places } });
+        if let Ok(index) = Index::look_at(&self.index) {
+            if list.asked == 0 { list = Listed::of_folder(&index, chart)? }
+            else { list.find(&index, &self.store, chart)? }
+        }
+        // Files may have turned up on the server since.
+        if ask && result.is_ok() { for p in &list.places { if let Some(id) = p.id { let key = id.to_string(); if self.store.has("absent", &key) { self.store.remove("absent", &key)? } } } }
+        list.save(&self.store, chart)?;
+        result
+    }
+    /// Looks for empty folders, which takes a while the first time on a slow drive. Says if that changed anything.
+    fn check_chart_files(&self, chart: Chart) -> bool {
+        let Some(library) = self.library.as_ref().filter(|l| l.connected()) else { return false };
+        let mut list = Listed::load(&self.store, chart);
+        // With the drive unplugged meanwhile, everything looked empty.
+        list.without_empty(&mut |r| !library.files(r).is_empty()) && library.connected() && list.save(&self.store, chart).is_ok()
+    }
+    /// A demo from the charts, which aren't asked for again just for this.
+    fn add_from_charts(&mut self, disc: &mut Disc, rng: &mut Rng) {
+        let charts: Vec<(Chart, Listed)> = [Chart::Demos, Chart::OneFile].into_iter().map(|c| {
+            if Listed::load(&self.store, c).places.is_empty() { let _ = self.check_chart(c, false); }
+            (c, Listed::load(&self.store, c))
+        }).collect();
+        let taken: Vec<String> = disc.picks.iter().map(|p| p.key.clone()).collect();
+        let Some(library) = self.library.clone() else { return };
+        let Some((r, reason)) = charts::pick(&self.store, &charts, &taken, &mut |r| !library.files(r).is_empty(), rng) else { return };
+        disc.picks.push(Pick { key: r.key.clone(), reason, ..Default::default() });
+        disc.extra.push(r)
     }
 
     /// Gets one more file, and says whether that was the last thing to do.
@@ -260,7 +305,7 @@ impl<F: Fetch> Keeper<F> {
         let result = match f.step(&mut self.assembly, &self.store, &self.csdb.fetch, &self.downloads) {
             Ok(Some((at, of))) => { tell(News::Fetching { key, at, of }); return false }
             Ok(None) => { self.check_files(&f.release); Ok(()) }
-            Err(e) => { if e.is::<Absent>() { let _ = self.store.put("empty", &key, &true); } Err(e.to_string()) }
+            Err(e) => { if e.is::<Absent>() { let _ = self.store.put("absent", &key, &true); } Err(e.to_string()) }
         };
         tell(News::Looked(key.clone()));
         tell(News::Fetched { key, result });
@@ -374,13 +419,24 @@ impl<F: Fetch> Keeper<F> {
                     party = Some(LookUp { party: Party::new(&self.store, year, &name, version), number, by_name: false, pasted: true, guessed: false, releases })
                 }
                 Ok(Ask::Fresh { more }) => { let result = self.check_fresh(more).map_err(|e| e.to_string()); tell(News::Fresh(result)) }
+                Ok(Ask::Chart(chart)) => { let result = self.check_chart(chart, true).map_err(|e| e.to_string()); tell(News::Chart { chart, result: Some(result) }); if self.check_chart_files(chart) { tell(News::Chart { chart, result: None }) } }
+                Ok(Ask::FindCharts) => {
+                    let moved = Index::look_at(&self.index).and_then(|i| shelf::find_again(&self.store, &|key| i.by_key(key))).unwrap_or_default();
+                    if !moved.is_empty() { tell(News::Found(moved)) }
+                    for chart in Chart::ALL {
+                        let before = Listed::load(&self.store, chart);
+                        if !Listed::wanted(&self.store, chart) || self.check_chart(chart, false).is_err() { continue }
+                        self.check_chart_files(chart);
+                        if Listed::load(&self.store, chart) != before { tell(News::Chart { chart, result: None }) }
+                    }
+                }
                 Ok(Ask::Fetch(r)) => fetching = Some(Fetching::new(r)),
                 Ok(Ask::Forget) => fetching = None,
                 Ok(Ask::Library(l)) => { self.library = Some(l); self.recheck = true; looked = None }
                 Ok(Ask::Move { home, from, to }) => {
                     let done = place::copy(&self.store, &from, &to).and_then(|_| self.store.reopen(&to.db())).and_then(|_| place::remember(&home, &to));
                     let to = match done {
-                        Ok(()) => { (self.pictures, self.downloads) = (to.pictures(), to.downloads()); Ok(to) }
+                        Ok(()) => { (self.pictures, self.downloads, self.index) = (to.pictures(), to.downloads(), to.index()); Ok(to) }
                         Err(e) => { let _ = self.store.reopen(&from.db()); Err(format!("Nothing was moved: {e}")) }
                     };
                     tell(News::Moved { from, to })

@@ -88,6 +88,9 @@ impl Fetch for Csdb {
             }).collect();
             return Ok(serde_json::to_vec(&all)?)
         }
+        if url.contains("/charts/graphics") { anyhow::bail!("it is down") }
+        // The library has the second.
+        if url.contains("/charts/") { return Ok(br#"[{"category":1,"id":"700","name":"Best","siteRating":9.86},{"category":1,"id":"901","name":"Legacy","siteRating":9.5}]"#.to_vec()) }
         if url.contains("/entries/") { return Ok(br#"{"contentEntry":[{"id":0,"path":"x side1.d64","size":4},{"id":1,"path":"x side2.d64","size":4}]}"#.to_vec()) }
         Ok(b"data".to_vec())
     }
@@ -2117,5 +2120,81 @@ fn the_drive_makes_way_for_the_name_in_a_narrow_window() {
         let closing = v.window.get_drive_shown();
         s.0.set_size(PhysicalSize::new(1200, 860));
         assert_eq!((narrow, closing), (false, false));
+    })
+}
+
+#[test]
+fn a_chart_is_shown_in_order_and_runs_from_the_library_if_it_can() {
+    on_stage(|s| {
+        let (w, c) = (with_demos(), with_fresh(0));
+        let v = w.open(c.clone());
+        s.until("first disk", || !shown(&v).is_empty());
+        s.run(300);
+        assert_eq!(asked(&c, "/charts/"), 0);
+        v.window.invoke_open_charts();
+        let tiles = || v.window.get_chart_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).collect::<Vec<_>>();
+        s.until("the chart", || tiles().len() == 2 && tiles()[1].group == "Fairlight");
+        let says = |n: usize| (tiles()[n].place, tiles()[n].name.to_string(), tiles()[n].date.to_string());
+        assert_eq!((says(0), says(1)), ((1, "Best".into(), "9.9".into()), (2, "Legacy".into(), "9.5 · 1990".into())));
+        v.window.global::<Do>().invoke_run("901".into());
+        assert!(v.window.get_playing() && !v.window.get_fetching());
+        v.window.global::<Do>().invoke_run("700".into());
+        s.until("the other, once it is here", || v.window.get_playing() && v.window.get_status().contains("Best"));
+        assert_eq!(asked(&c, "/entries/"), 1);
+        v.window.invoke_close_vice();
+        // Each chart is asked for when it is opened, and not again that day.
+        v.window.invoke_set_chart(1);
+        s.until("another chart", || !v.window.get_chart_busy() && tiles().len() == 2);
+        v.window.invoke_set_chart(0);
+        v.window.invoke_open_charts();
+        s.run(300);
+        assert_eq!((asked(&c, "/charts/demos"), asked(&c, "/charts/onefiledemos"), asked(&c, "/charts/")), (1, 1, 2));
+        v.window.invoke_set_chart(2);
+        s.until("it says why not", || v.window.get_chart_summary().contains("it is down"));
+        assert!(tiles().is_empty());
+        // It isn't asked again just for going back there.
+        v.window.invoke_set_chart(0);
+        v.window.invoke_set_chart(2);
+        s.run(300);
+        assert!(v.window.get_chart_summary().contains("it is down"), "{}", v.window.get_chart_summary());
+    })
+}
+
+#[test]
+fn a_pick_from_the_charts_is_on_the_disk_and_can_be_run() {
+    on_stage(|s| {
+        let (w, c) = (World::new(), with_fresh(0));
+        let v = w.open(c.clone());
+        s.until("first disk", || !shown(&v).is_empty());
+        drop(v);
+        let mut d: Disc = w.store().get("disc", "5.1.2").unwrap();
+        let old = crate::fresh::Item { id: 700, category: 1, name: "Best".into(), group: "".into(), date: None, added: "".into(), ai: false }.release();
+        d.picks.push(crate::discs::Pick { key: old.key.clone(), reason: "No. 1 in CSDb's demo chart".into(), ..Default::default() });
+        d.extra.push(old);
+        w.store().put("disc", "5.1.2", &d).unwrap();
+        let v = w.open(c);
+        s.until("the disk", || shown(&v).last().is_some_and(|k| k == "700"));
+        v.window.global::<Do>().invoke_run("700".into());
+        s.until("it runs", || v.window.get_playing() && v.window.get_status().contains("Best"));
+        v.window.invoke_close_vice();
+    })
+}
+
+#[test]
+fn one_from_the_charts_that_is_empty_in_the_library_is_fetched() {
+    on_stage(|s| {
+        let (w, c) = (with_demos(), with_fresh(0));
+        fs::remove_file(w.at("lib/Demos/F/Fairlight/Legacy/a.d64")).unwrap();
+        // It was seen on another page before.
+        w.store().put("empty", "901", &true).unwrap();
+        let v = w.open(c.clone());
+        s.until("first disk", || !shown(&v).is_empty());
+        v.window.invoke_open_charts();
+        let tile = || v.window.get_chart_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).find(|t| t.key == "901");
+        s.until("it can be run", || tile().is_some_and(|t| !t.empty));
+        v.window.global::<Do>().invoke_run("901".into());
+        s.until("it runs", || v.window.get_playing() && v.window.get_status().contains("Legacy"));
+        assert_eq!(asked(&c, "/entries/901/"), 1);
+        v.window.invoke_close_vice();
     })
 }

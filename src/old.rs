@@ -62,7 +62,7 @@ pub fn choose(year: i32, all: &OfYear, seen: &HashSet<String>, versions_of: Vers
         picks.push(Pick { key: r.key.clone(), reason, versions, game, files });
         releases.push(r);
     }
-    (Disc { picks, seen }, releases)
+    (Disc { picks, seen, ..Default::default() }, releases)
 }
 
 /// Takes something at random from the first pool that has anything new, or else from the first that has anything.

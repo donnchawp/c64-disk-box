@@ -165,6 +165,9 @@ fn spot(r: &Release) -> Option<(u32, u32)> {
 /// Whether it came from the server's list, and not from the library.
 pub fn is_fresh(r: &Release) -> bool { spot(r).is_some() }
 
+/// Where it is kept that there are no files for this release: in the library, or on the server. One key can be both.
+pub fn empty(r: &Release) -> &'static str { if is_fresh(r) { "absent" } else { "empty" } }
+
 /// The fetched files, as a library with one collection.
 pub fn shelf(downloads: &Path) -> Library { Library { root: downloads.into(), folders: [(COLLECTION.to_string(), String::new())].into() } }
 

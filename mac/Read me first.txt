@@ -16,7 +16,7 @@ Screenshots come from CSDb. They need an e-mail address in Settings, because CSD
 
 To find those screenshots, the names and groups of what you look at are sent to Assembly64's server. Nothing about you is sent.
 
-"Just released" gets its list from that server too, and the files of anything you run from it.
+"Just released" and "Charts" get their lists from that server too, and the files of anything you run from them that isn't in your library.
 
 The app only reads your Assembly64 folders. What it keeps goes in "C64 Disk Box" in your Documents.
 

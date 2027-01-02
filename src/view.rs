@@ -1,5 +1,5 @@
 //! The window: shows what the store knows and passes slow work to the worker.
-use crate::{assembly::{known_number, numbers}, capture::day, intros, csdb::{all_remembered, contact, known_event, linked, page, search_page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, index::{plain, Competition, Found, Group, Item, Made, Query, MOST}, indexer::{self, Reader, Report, Search, Shared, Tell}, library::{self, Library}, model::*, note, party::{competition, Entrant}, place::{self, Place}, saves, shelf::{self, OldDisk, What}, sides::{is_disk, sides}, store::Store, titles::{self, named_by_csdb, place_of, Job, Titled}, ultimate::{self, Address, Trouble, Ultimate}, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News, Party}};
+use crate::{assembly::{known_number, numbers}, capture::day, charts::Chart, intros, csdb::{all_remembered, contact, known_event, linked, page, search_page, remembered, screenshot_name, set_contact, Csdb, Fetch}, discs::*, index::{plain, Competition, Found, Group, Item, Made, Query, MOST}, indexer::{self, Reader, Report, Search, Shared, Tell}, library::{self, Library}, model::*, note, party::{competition, Entrant}, place::{self, Place}, saves, shelf::{self, OldDisk, What}, sides::{is_disk, sides}, store::Store, titles::{self, named_by_csdb, place_of, Job, Titled}, ultimate::{self, Address, Trouble, Ultimate}, vice::{self, Monitor, Setup, Vice}, worker::{hide_missing, Ask, Keeper, News, Party}};
 use anyhow::{Context, Result};
 use slint::{ComponentHandle, Image, Model, ModelNotify, ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, rc::{Rc, Weak}, sync::{atomic::{AtomicU16, AtomicU64, Ordering}, mpsc::{channel, Sender}, Arc, PoisonError}, time::{Duration, Instant, SystemTime}};
@@ -9,6 +9,7 @@ mod ui { slint::include_modules!(); }
 pub use ui::{App as Window, Do, GroupList, Line, Page, Scan, Tile};
 use ui::{Disk, DiskBox, FileRow, KindRow, Medium, Row, SetupRow, YearLink};
 
+mod charts;
 mod fresh;
 mod game;
 mod show;
@@ -33,7 +34,7 @@ const NEWER: &str = " (a newer version, so your old saves were set aside)";
 const TYPING: Duration = Duration::from_millis(700);
 
 #[derive(Clone, Default)]
-struct Card { releases: Vec<Release>, reason: String, place: u32, new: bool, /** Of the same game, if it is worth saying. */ others: usize, /** GameBase's number for it, and which files are it, if a disk remembers that. */ game: Option<u32>, files: Vec<String> }
+struct Card { releases: Vec<Release>, reason: String, place: u32, /** In a chart. */ score: Option<f32>, new: bool, /** Of the same game, if it is worth saying. */ others: usize, /** GameBase's number for it, and which files are it, if a disk remembers that. */ game: Option<u32>, files: Vec<String> }
 
 enum Player { Vice(Vice), Ultimate(Ultimate) }
 struct Running { release: Release, player: Player, files: Vec<PathBuf>, disks: Vec<PathBuf>, /** The disk last asked for. */ index: usize, /** The disk that went in last. */ inside: usize, /** How many swaps have been asked for. */ swaps: usize, memory: Vec<PathBuf>, started: Instant }
@@ -74,6 +75,10 @@ pub struct View {
     versions: Rc<Rows>,
     /// What was just released, and what the server said about each: its date, and whether AI was used.
     in_fresh: Rc<Rows>,
+    in_charts: Rc<Rows>,
+    /// Those that the server is being asked for.
+    charting: RefCell<Vec<Chart>>,
+    chart_trouble: RefCell<HashMap<&'static str, (String, Instant)>>,
     fresh_facts: RefCell<HashMap<String, (String, bool)>>,
     /// Why that list couldn't be checked.
     fresh_trouble: RefCell<String>,
@@ -307,6 +312,7 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
         starred: RefCell::new(store.all::<Release>(shelf::RELEASES).into_iter().map(|l| l.0).collect()),
         pictures: RefCell::default(), opened: Instant::now(), asked: RefCell::default(), wanted: RefCell::default(), picks: RefCell::default(),
         in_box: Rows::new(Page::Box, me), in_party: Rows::new(Page::Tiles, me), versions: Rows::new(Page::Versions, me),
+        in_charts: Rows::new(Page::Charts, me), charting: RefCell::default(), chart_trouble: RefCell::default(),
         in_fresh: Rows::new(Page::Fresh, me), fresh_facts: RefCell::default(), fresh_trouble: RefCell::default(), fresh_count: Cell::default(), fresh_wanted: Cell::default(), fresh_had: Cell::default(), awaited: RefCell::default(),
         filter: RefCell::new(Filter { recent: true, ..Default::default() }),
         running: RefCell::default(), port: Arc::default(), turn: Cell::default(), waiting: RefCell::default(), errands, last: RefCell::default(), away: Cell::default(), looking_out: Cell::default(), order: RefCell::default(), ordering: RefCell::default(), ordering_in: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), missing: RefCell::default(),
@@ -413,6 +419,9 @@ impl View {
         });
         on!(on_surprise, |v| v.surprise());
         on!(on_open_show, |v| v.open_show());
+        on!(on_open_charts, |v| v.open_charts());
+        on!(on_check_chart, |v| v.check_chart());
+        on!(on_set_chart, |v, n| v.set_chart(n));
         on!(on_open_fresh, |v| v.open_fresh());
         on!(on_check_fresh, |v| v.check_fresh(false));
         on!(on_set_fresh_kind, |v, k| v.set_fresh_kind(k));
@@ -455,7 +464,7 @@ impl View {
             v.fill_box()
         });
         on!(on_search_box, |v, t| { v.filter.borrow_mut().text = t.into(); v.fill_box() });
-        on!(on_cols_changed, |v, n| for r in [&v.in_box, &v.in_party, &v.versions, &v.in_fresh] { r.lay_out(n as usize) });
+        on!(on_cols_changed, |v, n| for r in [&v.in_box, &v.in_party, &v.versions, &v.in_fresh, &v.in_charts] { r.lay_out(n as usize) });
         on!(on_play_file, |v, i| v.play_file(i as usize));
         on!(on_play_memory, |v, i| v.play_memory(i as usize));
         on!(on_play_setup, |v, name| {
@@ -504,6 +513,8 @@ impl View {
         w.set_tile_rows(self.in_party.clone().into());
         w.set_version_rows(self.versions.clone().into());
         w.set_fresh_rows(self.in_fresh.clone().into());
+        w.set_chart_rows(self.in_charts.clone().into());
+        w.set_chart_names(names(Chart::ALL.iter().map(|c| c.label())));
         w.set_found_lines(self.in_found.clone().into());
         w.set_group_lists(self.group_lists.clone().into());
         w.set_year_lines(self.in_years.clone().into());
@@ -566,6 +577,8 @@ impl View {
                 if w.get_page() == Page::Old { self.step_to(What::Old(year)) }
                 else if *self.what.borrow() == Some(What::Old(year)) { self.fill_old(year); w.set_disc_starred(false) }
             }
+            News::Found(all) => self.remember(all.iter()),
+            News::Chart { chart, result } => self.checked_chart(chart, result),
             News::Fresh(result) => self.checked_fresh(result),
             News::Fetching { key, at, of } => self.still_fetching(&key, at, of),
             News::Fetched { key, result } => self.fetched(&key, result),
@@ -602,7 +615,7 @@ impl View {
                         *self.looking.borrow_mut() = looking;
                         self.window.set_page(page)
                     }
-                    else if matches!(page, Page::Settings | Page::Competitions | Page::Old | Page::Show | Page::Fresh) { self.go(page) }
+                    else if matches!(page, Page::Settings | Page::Competitions | Page::Old | Page::Show | Page::Fresh | Page::Charts) { self.go(page) }
                 }
             }
             News::Looked(key) => {
@@ -760,6 +773,7 @@ impl View {
                 self.ask_for(Query::OldYears);
                 self.ask_for(Query::Intros);
                 self.find_titles_again();
+                self.find_charts_again();
                 self.search_again()
             }
             Report::Found(q, f) => match &q {
@@ -1092,12 +1106,12 @@ impl View {
         let Some(r) = c.releases.first() else { return Tile::default() };
         let d = self.detail(r).unwrap_or_default();
         let many = c.releases.len() > 1;
-        let empty = |r: &Release| self.store.get::<bool>("empty", &r.key).unwrap_or(false);
+        let empty = |r: &Release| self.store.get::<bool>(crate::fresh::empty(r), &r.key).unwrap_or(false);
         let name = d.image_url.clone().or_else(|| self.store.get("picture", &self.number(r)?.to_string())).and_then(|u| screenshot_name(&u));
         let image = name.and_then(|n| self.picture(&n));
         let format = self.store.get::<String>("format", &r.key);
         // Pages stay alive behind the one on show, but only that one may ask. An empty folder may have been filled since.
-        if self.window.get_page() == page && (image.is_none() || format.is_none() || self.store.get::<bool>("empty", &r.key) != Some(false)) { self.want(r) }
+        if self.window.get_page() == page && (image.is_none() || format.is_none() || self.store.get::<bool>(crate::fresh::empty(r), &r.key) != Some(false)) { self.want(r) }
         let key = if many { format!("{VERSIONS}{}", r.key) } else { r.key.clone() };
         // On a game's own page there is nothing more to say about its versions.
         let game = if page == Page::Game { None } else { self.match_of(every.unwrap_or(&key), r, many || every.is_some(), known, self.window.get_page() == page) };
@@ -1113,10 +1127,12 @@ impl View {
         let year = if r.year > 0 { r.year.to_string() } else { String::new() };
         let (date, ai) = self.fresh_facts.borrow().get(&r.key).cloned().unwrap_or_default();
         let date = d.date.or(Some(date).filter(|d| !d.is_empty()));
+        let date = date.map(|d| shelf::pretty(&d)).unwrap_or(year);
+        let date = match c.score { Some(s) if date.is_empty() => format!("{s:.1}"), Some(s) => format!("{s:.1} · {}", date.rsplit(' ').next().unwrap_or_default()), None => date };
         Tile {
             key: key.into(),
             name: r.name.as_str().into(), kind: r.kind.one().into(), group: r.group.as_str().into(),
-            date: date.map(|d| shelf::pretty(&d)).unwrap_or(year).into(), reason: c.reason.as_str().into(),
+            date: date.into(), reason: c.reason.as_str().into(),
             others: c.others as i32, page: game.is_some(), place: c.place as i32, is_new: c.new, ai: d.ai || ai, empty: c.releases.iter().all(empty), lacks: lacks.into(), format: format.unwrap_or_default().into(), versions: c.releases.len() as i32, note: note.into(), on_csdb: self.number(r).is_some(),
             starred: self.starred.borrow().contains(&r.key), liked: self.liked.borrow().contains(&r.group),
             has_image: image.is_some(), image: image.unwrap_or_default(),
@@ -1198,7 +1214,7 @@ impl View {
         }
         if let Some(g) = step.game { self.show_game(g) }
         w.set_page(step.page);
-        if matches!(step.page, Page::Competitions | Page::Old | Page::Show | Page::Fresh) { w.set_selected("".into()) }
+        if matches!(step.page, Page::Competitions | Page::Old | Page::Show | Page::Fresh | Page::Charts) { w.set_selected("".into()) }
         self.redraw(|_| true)
     }
     /// Whether the page was opened from a list, so Back has to go on working. News can wait until they leave it.
@@ -1209,7 +1225,7 @@ impl View {
         self.window.set_summary(summary.into());
         let empty = Step { page: Page::Empty, heading: heading.into(), what: None, list: None, game: None };
         if let Some(b) = self.before.borrow_mut().as_mut() { *b = (empty, vec![]) }
-        else if !matches!(self.window.get_page(), Page::Settings | Page::Competitions | Page::Old | Page::Show | Page::Fresh) { self.window.set_page(Page::Empty) }
+        else if !matches!(self.window.get_page(), Page::Settings | Page::Competitions | Page::Old | Page::Show | Page::Fresh | Page::Charts) { self.window.set_page(Page::Empty) }
         else { *self.back.borrow_mut() = vec![empty] }
     }
 
@@ -1228,6 +1244,7 @@ impl View {
         let mut page = |name: &str, opens| boxes.push(DiskBox { name: name.into(), opens, ..Default::default() });
         if !self.old_years.borrow().is_empty() || self.in_old.row_count() > 0 { page("Disks", 2) }
         page("Just released", 4);
+        page("Charts", 5);
         if self.has_competitions.get() { page("Competitions", 1) }
         if self.intros.get() > 0 { page("Intro show", 3) }
         self.window.set_boxes(list(boxes))
@@ -1324,7 +1341,8 @@ impl View {
     fn fill_mixed(&self, version: &str, disc: Disc) {
         let all = self.store.releases(version);
         self.remember(all.iter());
-        let picks = disc.picks.iter().filter_map(|p| Some(Card { releases: vec![all.iter().find(|r| r.key == p.key)?.clone()], reason: p.reason.clone(), ..Default::default() })).collect();
+        self.remember(disc.extra.iter());
+        let picks = disc.picks.iter().filter_map(|p| Some(Card { releases: vec![all.iter().chain(&disc.extra).find(|r| r.key == p.key)?.clone()], reason: p.reason.clone(), ..Default::default() })).collect();
         *self.picks.borrow_mut() = picks;
         self.window.set_old_year(0);
         self.draw_picks();
@@ -1379,7 +1397,7 @@ impl View {
     /// Redraws every tile for a release that passes the test.
     fn redraw(&self, about: impl Fn(&Release) -> bool) {
         if self.picks.borrow().iter().any(|c| c.releases.iter().any(&about)) { self.draw_picks() }
-        for r in [&self.in_box, &self.in_party, &self.versions, &self.in_fresh] { r.refresh(&about) }
+        for r in [&self.in_box, &self.in_party, &self.versions, &self.in_fresh, &self.in_charts] { r.refresh(&about) }
         for l in [&self.in_found, &self.in_group.borrow().lines, &self.in_watched, &self.in_game] { l.refresh(|s| matches!(s, Shown::Item(i) | Shown::Made(Made { item: i, .. }) | Shown::Version(i, _) if about(&i.release))) }
         self.draw_show()
     }

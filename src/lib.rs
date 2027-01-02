@@ -1,6 +1,7 @@
 //! The rules behind C64 Disk Box. Nothing here needs a window.
 pub mod assembly;
 pub mod capture;
+pub mod charts;
 pub mod csdb;
 pub mod dates;
 pub mod discs;
