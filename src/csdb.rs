@@ -19,6 +19,12 @@ pub struct Blocked;
 impl std::fmt::Display for Blocked { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("The server asked us to stop for a while") } }
 impl std::error::Error for Blocked {}
 
+/// The server has no files for what was asked about. Nothing is wrong with it.
+#[derive(Debug)]
+pub struct Absent;
+impl std::fmt::Display for Absent { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("Assembly64 has no files for it yet") } }
+impl std::error::Error for Absent {}
+
 /// CSDb's rules: https://csdb.dk/webservice/
 pub fn user_agent(contact: &str) -> String { format!("C64DiskBox/{} (desktop app; {contact})", env!("CARGO_PKG_VERSION")) }
 
@@ -87,33 +93,41 @@ pub fn screenshot_name(url: &str) -> Option<String> {
     Some(URL.captures(url)?[1].to_string())
 }
 
+/// How long to wait for an answer.
+const WAIT: Duration = Duration::from_secs(30);
+/// The most that Assembly64's server is trusted to send at once. A memory image can be 16 MB.
+pub(crate) const BIGGEST: u64 = 20_000_000;
+
 /// The real thing.
 pub struct Web(ureq::Agent);
 impl Default for Web {
     fn default() -> Self {
-        let c = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30)))
+        let c = ureq::Agent::config_builder().timeout_global(Some(WAIT)).http_status_as_error(false)
             // Following a redirect would send the user's address to another site.
             .max_redirects(0).build();
         Web(c.into())
     }
 }
 impl Fetch for Web {
-    fn get(&self, url: &str, contact: &str) -> Result<Vec<u8>> { read(self.0.get(url).header("User-Agent", user_agent(contact)), &[403, 429]) }
+    fn get(&self, url: &str, contact: &str) -> Result<Vec<u8>> { read(self.0.get(url).header("User-Agent", user_agent(contact)).call()?, &[403, 429], 8_000_000) }
     fn assembly(&self, url: &str) -> Result<Vec<u8>> {
         // 464 is said to mean that it doesn't know the client id.
-        read(self.0.get(url).header("User-Agent", concat!("C64DiskBox/", env!("CARGO_PKG_VERSION"))).header("client-id", CLIENT), &[401, 403, 429, 464])
+        // A big file may take a while, but only once it has started to come.
+        let ask = self.0.get(url).config().timeout_global(Some(Duration::from_secs(120))).timeout_connect(Some(WAIT)).timeout_recv_response(Some(WAIT)).build();
+        read(ask.header("User-Agent", concat!("C64DiskBox/", env!("CARGO_PKG_VERSION"))).header("client-id", CLIENT).call()?, &[401, 403, 429, 464], BIGGEST)
     }
 }
 /// The name Assembly64's author knows this app by.
 const CLIENT: &str = "c64-disk-box";
-fn read(ask: ureq::RequestBuilder<ureq::typestate::WithoutBody>, stop: &[u16]) -> Result<Vec<u8>> {
+fn read(mut reply: ureq::http::Response<ureq::Body>, stop: &[u16], most: u64) -> Result<Vec<u8>> {
+    let status = reply.status();
+    if stop.contains(&status.as_u16()) { return Err(Blocked.into()) }
     let mut out = vec![];
-    let mut reply = match ask.call() {
-        Err(ureq::Error::StatusCode(n)) if stop.contains(&n) => return Err(Blocked.into()),
-        r => r?,
-    };
-    if !reply.status().is_success() { bail!("the server answered {}", reply.status()) }
-    reply.body_mut().as_reader().take(8_000_000).read_to_end(&mut out)?;
+    reply.body_mut().as_reader().take(most + 1).read_to_end(&mut out)?;
+    // Assembly64's server says so when it has no folder for a release.
+    if status.as_u16() == 500 && String::from_utf8_lossy(&out).contains("did not exist") { return Err(Absent.into()) }
+    if !status.is_success() { bail!("the server answered {status}") }
+    if out.len() as u64 > most { bail!("the server sent more than it should") }
     Ok(out)
 }
 
@@ -140,14 +154,15 @@ impl Manners {
         // Counted from the end of the last request, so slow replies don't bunch up.
         let reply = get();
         self.last = Some(Instant::now());
-        self.failed = reply.is_err().then(Instant::now);
-        self.failures = if reply.is_err() { self.failures + 1 } else { 0 };
+        let trouble = reply.as_ref().is_err_and(|e| !e.is::<Absent>());
+        self.failed = trouble.then(Instant::now);
+        self.failures = if trouble { self.failures + 1 } else { 0 };
         match &reply {
             Err(e) if e.is::<Blocked>() || self.patience.is_some_and(|p| self.failures >= p) => {
                 self.failures = 0;
                 store.put(self.space, "blocked", &(now() + wait_when_blocked(times + 1).as_secs(), times + 1))?
             }
-            Ok(_) if times > 0 => store.remove(self.space, "blocked")?,
+            _ if !trouble && times > 0 => store.remove(self.space, "blocked")?,
             _ => {}
         }
         reply

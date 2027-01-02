@@ -4,6 +4,7 @@ mod dates;
 mod discs;
 mod drawing;
 mod folders;
+mod fresh;
 mod game_pages;
 pub mod gamebase;
 mod index;

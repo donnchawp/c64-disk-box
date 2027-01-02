@@ -6,6 +6,7 @@ pub mod dates;
 pub mod discs;
 pub mod drawing;
 pub mod folders;
+pub mod fresh;
 pub mod gamebase;
 pub mod index;
 pub mod indexer;

@@ -71,9 +71,26 @@ pub fn on_stage(scene: impl FnOnce(&Stage) + Send + 'static) {
 
 /// Answers like CSDb, and remembers what it was asked.
 #[derive(Clone, Default)]
-pub struct Csdb { asked: Arc<Mutex<Vec<String>>>, slow: u64, no_picture: bool, assembly: &'static str }
+pub struct Csdb { asked: Arc<Mutex<Vec<String>>>, slow: u64, no_picture: bool, assembly: &'static str, /** How many things were just released on Assembly64's server, which may fail or keep sending the same ones. Music is only among the oldest ten. */ fresh: u32, stuck: bool, trouble: Arc<std::sync::atomic::AtomicBool> }
 impl Fetch for Csdb {
-    fn assembly(&self, _: &str) -> Result<Vec<u8>> { Ok(self.assembly.into()) }
+    fn assembly(&self, url: &str) -> Result<Vec<u8>> {
+        if self.fresh == 0 { return Ok(self.assembly.into()) }
+        self.asked.lock().unwrap().push(url.into());
+        std::thread::sleep(Duration::from_millis(self.slow));
+        if self.trouble.load(std::sync::atomic::Ordering::SeqCst) { anyhow::bail!("it is down") }
+        if let Some(from) = url.split("/aql/").nth(1) {
+            // Those, and then what the update brought.
+            let from: u32 = if self.stuck { 0 } else { from.split('/').next().unwrap().parse()? };
+            let new = self.fresh;
+            let all: Vec<_> = (0..new + 30).skip(from as usize).take(50).map(|i| {
+                let (id, added) = if i < new { (600 - i, if i < 20 { "2027-01-01 17:14:21" } else { "2026-12-30 07:57:55" }) } else { (39 - (i - new), "2026-12-25 12:27:00") };
+                serde_json::json!({ "id": id.to_string(), "category": if i % 2 == 0 && (new - 10..new).contains(&i) { 4 } else { i % 2 }, "name": format!("New {id}"), "group": "Ozone", "released": if i == 0 { "1989-07-01" } else { "2026-12-30" }, "updated": added, "aiContent": i == 1 })
+            }).collect();
+            return Ok(serde_json::to_vec(&all)?)
+        }
+        if url.contains("/entries/") { return Ok(br#"{"contentEntry":[{"id":0,"path":"x side1.d64","size":4},{"id":1,"path":"x side2.d64","size":4}]}"#.to_vec()) }
+        Ok(b"data".to_vec())
+    }
     fn get(&self, url: &str, _: &str) -> Result<Vec<u8>> {
         self.asked.lock().unwrap().push(url.into());
         std::thread::sleep(Duration::from_millis(self.slow));
@@ -1785,5 +1802,212 @@ fn removing_the_address_and_saving_it_again_keeps_what_was_set_to_use_it() {
         assert_eq!(rows(), was);
         // The menus show it too.
         assert!(s.picture() == before);
+    })
+}
+
+// Just released
+
+fn fresh_tiles(v: &View) -> Vec<crate::view::Tile> { v.window.get_fresh_rows().iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).collect() }
+/// How often Assembly64's server was asked for something.
+fn asked(c: &Csdb, what: &str) -> usize { c.asked.lock().unwrap().iter().filter(|u| u.contains(what)).count() }
+fn at_just_released(s: &Stage, w: &World, c: &Csdb) -> Rc<View> {
+    let v = w.open(c.clone());
+    s.until("first disk", || !shown(&v).is_empty());
+    v.window.invoke_open_fresh();
+    s.until("the list", || !v.window.get_fresh_busy() && !fresh_tiles(&v).is_empty());
+    v
+}
+fn with_fresh(slow: u64) -> Csdb { Csdb { fresh: 60, slow, ..Default::default() } }
+
+#[test]
+fn just_released_shows_what_the_update_lacks_by_the_day_it_was_added() {
+    on_stage(|s| {
+        let (w, c) = (World::new(), with_fresh(0));
+        let v = at_just_released(s, &w, &c);
+        let headers = || v.window.get_fresh_rows().iter().map(|r| r.header.to_string()).filter(|h| !h.is_empty()).collect::<Vec<_>>();
+        assert_eq!((v.window.get_page(), fresh_tiles(&v).len(), headers()), (Page::Fresh, 50, vec!["Added 1 Jan 2027".to_string(), "Added 30 Dec 2026".into()]));
+        let (old, ai) = (fresh_tiles(&v)[0].clone(), fresh_tiles(&v)[1].clone());
+        assert_eq!((old.date.as_str(), old.ai, ai.ai), ("1 Jul 1989", false, true));
+        v.window.global::<Do>().invoke_show_more();
+        s.until("the rest", || fresh_tiles(&v).len() == 60);
+        assert!(!v.window.get_fresh_rows().iter().any(|r| r.more));
+        // Only demos, which are every other one.
+        v.window.invoke_set_fresh_kind(1);
+        assert_eq!(fresh_tiles(&v).len(), 30);
+        // Looking again soon asks for nothing.
+        v.window.invoke_open_settings();
+        v.window.invoke_open_fresh();
+        s.run(300);
+        assert_eq!(asked(&c, "/aql/"), 2);
+    })
+}
+
+#[test]
+fn a_list_that_cannot_be_checked_stays_and_says_why() {
+    on_stage(|s| {
+        let (w, c) = (World::new(), with_fresh(0));
+        let v = at_just_released(s, &w, &c);
+        c.trouble.store(true, std::sync::atomic::Ordering::SeqCst);
+        v.window.invoke_check_fresh();
+        s.until("an answer", || !v.window.get_fresh_busy());
+        assert_eq!(fresh_tiles(&v).len(), 50);
+        assert!(v.window.get_fresh_summary().contains("it is down"), "{}", v.window.get_fresh_summary());
+    })
+}
+
+#[test]
+fn something_just_released_is_fetched_once_and_runs_even_without_the_drive() {
+    on_stage(|s| {
+        let (w, c) = (World::new(), with_fresh(0));
+        let v = at_just_released(s, &w, &c);
+        fs::rename(w.at("lib"), w.at("unplugged")).unwrap();
+        v.window.global::<Do>().invoke_run("600".into());
+        s.until("it runs", || v.window.get_playing());
+        assert_eq!((v.window.get_disks().row_count(), v.window.get_fetching()), (2, false));
+        s.until("its format", || fresh_tiles(&v)[0].format == "D64");
+        // Its disks can be put in order like any others.
+        v.window.invoke_fix_disks();
+        v.window.invoke_toggle_disk(0);
+        v.window.invoke_save_disks(false);
+        assert_eq!(w.store().get::<Vec<PathBuf>>("disks", "600"), Some(vec!["x side2.d64".into()]));
+        s.until("it runs again", || v.window.get_playing() && v.window.get_disks().row_count() == 1);
+        assert_eq!((asked(&c, "/entries/"), asked(&c, "/bin/")), (1, 2));
+        v.window.invoke_close_vice();
+    })
+}
+
+#[test]
+fn stopping_while_it_is_being_fetched_starts_nothing() {
+    on_stage(|s| {
+        let (w, c) = (World::new(), with_fresh(150));
+        let v = at_just_released(s, &w, &c);
+        v.window.global::<Do>().invoke_run("600".into());
+        assert!(v.window.get_fetching() && v.window.get_status().contains("Getting New 600"), "{}", v.window.get_status());
+        s.until("the first file", || asked(&c, "/bin/") > 0);
+        v.window.invoke_close_vice();
+        assert!(!v.window.get_fetching() && v.window.get_status().is_empty());
+        s.run(900);
+        assert!(!v.window.get_playing() && v.window.get_status().is_empty() && !w.place().downloads().join("0/600").exists());
+    })
+}
+
+#[test]
+fn running_something_else_while_one_is_being_fetched_runs_only_that() {
+    on_stage(|s| {
+        let (w, c) = (World::new(), with_fresh(150));
+        let v = at_just_released(s, &w, &c);
+        v.window.global::<Do>().invoke_run("600".into());
+        v.window.global::<Do>().invoke_run(shown(&v)[0].as_str().into());
+        assert!(v.window.get_playing());
+        let says = v.window.get_status();
+        s.run(900);
+        assert!(v.window.get_playing() && v.window.get_status() == says);
+        v.window.invoke_close_vice();
+    })
+}
+
+#[test]
+fn one_that_cannot_be_fetched_says_why() {
+    on_stage(|s| {
+        let (w, c) = (World::new(), with_fresh(0));
+        let v = at_just_released(s, &w, &c);
+        c.trouble.store(true, std::sync::atomic::Ordering::SeqCst);
+        v.window.global::<Do>().invoke_run("600".into());
+        s.until("why", || v.window.get_status().contains("it is down"));
+        assert!(!v.window.get_playing() && !v.window.get_fetching());
+    })
+}
+
+#[test]
+fn a_starred_one_runs_from_the_library_once_an_update_has_brought_it() {
+    on_stage(|s| {
+        let (w, c) = (World::new(), with_fresh(0));
+        let v = at_just_released(s, &w, &c);
+        v.window.global::<Do>().invoke_star("600".into());
+        super::touch(&w.at("lib/Games"), "New 600/Ozone/whole.d64");
+        let e = crate::model::Entry { version: "5.1.3".into(), collection: "CSDB-games".into(), path: "New 600/Ozone".into(), id: Some(600), name: "New 600".into(), group: "Ozone".into(), year: 1989 };
+        w.store().add(&crate::capture::Captured { version: "5.1.3".into(), collection: "CSDB-games".into(), seen: "2027-01-08".into(), entries: vec![e] }).unwrap();
+        v.window.invoke_open(r#""Favourites""#.into());
+        v.window.global::<Do>().invoke_run("600".into());
+        s.until("it runs", || v.window.get_playing());
+        assert_eq!(v.window.get_file_name(), "whole.d64");
+        assert_eq!(asked(&c, "/entries/"), 0);
+        v.window.invoke_close_vice();
+    })
+}
+
+#[test]
+fn clicking_again_while_it_is_being_fetched_does_not_start_over() {
+    on_stage(|s| {
+        let (w, c) = (World::new(), with_fresh(100));
+        let v = at_just_released(s, &w, &c);
+        v.window.global::<Do>().invoke_run("600".into());
+        s.until("the first file", || asked(&c, "/bin/") > 0);
+        v.window.global::<Do>().invoke_run("600".into());
+        s.until("it runs", || v.window.get_playing());
+        s.run(300);
+        assert_eq!((asked(&c, "/entries/"), asked(&c, "/bin/")), (1, 2));
+        v.window.invoke_close_vice();
+    })
+}
+
+#[test]
+fn disk_order_is_kept_if_the_fetched_files_go_meanwhile() {
+    on_stage(|s| {
+        let (w, c) = (World::new(), with_fresh(0));
+        let v = at_just_released(s, &w, &c);
+        v.window.global::<Do>().invoke_run("600".into());
+        s.until("it runs", || v.window.get_playing());
+        v.window.invoke_fix_disks();
+        v.window.invoke_close_vice();
+        fs::remove_dir_all(w.place().downloads()).unwrap();
+        v.window.invoke_save_disks(false);
+        assert_eq!(w.store().get::<Vec<PathBuf>>("disks", "600"), Some(vec!["x side1.d64".into(), "x side2.d64".into()]));
+    })
+}
+
+const MUSIC: i32 = 4;
+
+/// Choosing a kind used to show nothing if the newest fifty had none of it.
+#[test]
+fn choosing_a_kind_looks_further_back_until_it_finds_some() {
+    on_stage(|s| {
+        let (w, c) = (World::new(), Csdb { fresh: 160, ..Default::default() });
+        let v = at_just_released(s, &w, &c);
+        v.window.invoke_set_fresh_kind(MUSIC);
+        s.until("the music", || fresh_tiles(&v).len() == 5);
+        s.run(300);
+        assert_eq!(asked(&c, "/aql/"), 4);
+    })
+}
+
+/// There is plenty of it already, so the server is left alone until there's a reason to ask.
+#[test]
+fn a_kind_that_fills_the_page_asks_for_more_only_when_told_to() {
+    on_stage(|s| {
+        let (w, c) = (World::new(), Csdb { fresh: 160, ..Default::default() });
+        let v = at_just_released(s, &w, &c);
+        v.window.invoke_set_fresh_kind(1);
+        s.run(300);
+        assert_eq!((fresh_tiles(&v).len(), asked(&c, "/aql/")), (25, 1));
+        v.window.global::<Do>().invoke_show_more();
+        s.until("more demos", || fresh_tiles(&v).len() >= 49);
+        s.run(300);
+        assert_eq!(asked(&c, "/aql/"), 2);
+    })
+}
+
+/// It could ask for ever otherwise, and be blocked for it.
+#[test]
+fn looking_further_back_gives_up_if_the_server_fails_or_repeats_itself() {
+    on_stage(|s| {
+        for stuck in [false, true] {
+            let (w, c) = (World::new(), Csdb { fresh: 160, stuck, ..Default::default() });
+            let v = at_just_released(s, &w, &c);
+            c.trouble.store(!stuck, std::sync::atomic::Ordering::SeqCst);
+            v.window.invoke_set_fresh_kind(MUSIC);
+            s.run(500);
+            assert_eq!((asked(&c, "/aql/"), v.window.get_fresh_busy()), (2, false), "stuck: {stuck}");
+        }
     })
 }

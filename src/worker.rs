@@ -1,5 +1,5 @@
 //! Everything slow: watching for updates, making discs and asking CSDb.
-use crate::{assembly::{known_number, Assembly}, capture::{day, read_zip, Captured}, csdb::{remembered, screenshot_name, Csdb, Event, Fetch, Linked}, discs::{competitions, make_disc, Disc, Rng, Source}, index::Index, library::{new_titles, Library, Snapshot, GAMES}, model::{merge, Details, Entry, Release}, old::choose, party::{competition, entrants, holds_parties, same_name, spot, Entrant}, place::{self, Place}, shelf::{OldDisk, OLD}, store::{version_number, Store}};
+use crate::{assembly::{known_number, Assembly}, capture::{day, read_zip, Captured}, csdb::{now, remembered, screenshot_name, Absent, Csdb, Event, Fetch, Linked}, fresh::{self, is_fresh, Fetching, List}, discs::{competitions, make_disc, Disc, Rng, Source}, index::Index, library::{new_titles, Library, Snapshot, GAMES}, model::{merge, Details, Entry, Kind, Release}, old::choose, party::{competition, entrants, holds_parties, same_name, spot, Entrant}, place::{self, Place}, shelf::{OldDisk, OLD}, store::{version_number, Store}};
 use anyhow::{bail, Context, Result};
 use std::{collections::{HashMap, HashSet, VecDeque}, fs, path::{Path, PathBuf}, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
 
@@ -22,6 +22,12 @@ pub enum News {
     Party { year: i32, name: String, compos: Vec<(String, Vec<Entrant>)> },
     /// Whether a link that was pasted for a competition could be used.
     Linked { year: i32, name: String, result: Result<(), String> },
+    /// The list of what was just released has been checked, or why it couldn't be.
+    Fresh(Result<(), String>),
+    /// One of a release's files is on its way.
+    Fetching { key: String, at: usize, of: usize },
+    /// A release's files are here, or why not.
+    Fetched { key: String, result: Result<(), String> },
     Moved { from: Place, to: Result<Place, String> },
     /// Installed collections whose folders have gone. Empty when all is well again.
     Missing(Vec<String>),
@@ -44,6 +50,12 @@ pub enum Ask {
     /// Which competition on CSDb this is, as the person says.
     Link { year: i32, name: String, version: Option<String>, link: Linked },
     Library(Library),
+    /// Checks what was just released, or reads on.
+    Fresh { more: bool },
+    /// Gets the files of something that was just released, ahead of anything else.
+    Fetch(Release),
+    /// Nobody is waiting for those files any more.
+    Forget,
     /// Copies everything to another folder and carries on there.
     Move { home: PathBuf, from: Place, to: Place },
 }
@@ -84,6 +96,8 @@ pub struct Keeper<F: Fetch> {
     pub assembly: Assembly,
     pub updates: PathBuf,
     pub pictures: PathBuf,
+    /// Files of what was just released.
+    downloads: PathBuf,
     read: HashMap<PathBuf, (SystemTime, u64)>,
     updating: bool,
     /// Collections last reported as missing.
@@ -94,7 +108,7 @@ pub struct Keeper<F: Fetch> {
 
 impl<F: Fetch> Keeper<F> {
     pub fn new(store: Store, library: Option<Library>, csdb: Csdb<F>, updates: PathBuf, pictures: PathBuf) -> Self {
-        Keeper { store, library, assembly: Assembly::new(csdb.gap), csdb, updates, pictures, read: HashMap::new(), updating: false, missing: vec![], recheck: true }
+        Keeper { store, library, assembly: Assembly::new(csdb.gap), csdb, updates, downloads: pictures.with_file_name(place::DOWNLOADS), pictures, read: HashMap::new(), updating: false, missing: vec![], recheck: true }
     }
 
     /// Checks for updates. Called every few seconds.
@@ -125,7 +139,10 @@ impl<F: Fetch> Keeper<F> {
             // Lists can arrive after the disc was made.
             else if recheck && self.find_parties(newest) { news.push(News::Shelf) }
         }
-        if recheck { self.remember_games() }
+        if recheck {
+            self.remember_games();
+            if let Some(l) = &self.library { fresh::tidy(&self.store, l, &self.downloads) }
+        }
         news
     }
 
@@ -141,8 +158,10 @@ impl<F: Fetch> Keeper<F> {
             // Games leave no list behind, so compare with what was there last time.
             let Some((before, old)) = self.store.get::<(String, Snapshot)>("games", "last") else { continue };
             if before == newest { continue }
+            // If it was run before it arrived, saves and stars go by its number.
+            let list = List::load(&self.store);
             let entries: Vec<Entry> = new_titles(&old, &lib.games_snapshot()).into_iter().flat_map(|(range, title)| {
-                lib.game_groups(&range, &title).into_iter().map(|g| Entry { version: newest.clone(), collection: GAMES.into(), path: format!("{title}/{g}"), id: None, name: title.clone(), group: g, year: 0 }).collect::<Vec<_>>()
+                lib.game_groups(&range, &title).into_iter().map(|g| Entry { version: newest.clone(), collection: GAMES.into(), path: format!("{title}/{g}"), id: fresh::number(&list, Kind::Game, &title, &g), name: title.clone(), group: g, year: 0 }).collect::<Vec<_>>()
             }).collect();
             let _ = self.store.add(&Captured { version: newest.clone(), collection: GAMES.into(), seen: day(*when), entries });
         }
@@ -207,6 +226,13 @@ impl<F: Fetch> Keeper<F> {
 
     /// Notes whether Assembly64 has any files for a release and their format, and says whether that has changed.
     fn check_files(&mut self, r: &Release) -> bool {
+        let r = &fresh::best(&self.store, self.library.as_ref(), r);
+        if is_fresh(r) {
+            let format = fresh::shelf(&self.downloads).format(r);
+            // Nothing is known until its files have been fetched.
+            if format.is_empty() || self.store.get::<bool>("empty", &r.key) == Some(false) && self.store.get::<String>("format", &r.key).as_ref() == Some(&format) { return false }
+            return self.store.put("format", &r.key, &format).and_then(|_| self.store.put("empty", &r.key, &false)).is_ok()
+        }
         let empty = !self.has_files(r);
         // With the drive unplugged, everything looks empty.
         let Some(l) = self.library.as_ref().filter(|l| l.connected()) else { return false };
@@ -215,6 +241,30 @@ impl<F: Fetch> Keeper<F> {
         let was = |space| self.store.get::<bool>(space, &r.key);
         if was("empty") == Some(empty) && was("only data").unwrap_or(false) == data && self.store.get::<String>("format", &r.key).as_ref() == Some(&format) { return false }
         self.store.put("format", &r.key, &format).and_then(|_| self.store.put("only data", &r.key, &data)).and_then(|_| self.store.put("empty", &r.key, &empty)).is_ok()
+    }
+
+    /// Reads what was just released from the top, or reads on.
+    fn check_fresh(&mut self, more: bool) -> Result<()> {
+        let mut list = List::load(&self.store);
+        let (page, read) = self.assembly.latest(&self.store, &self.csdb.fetch, if more { list.read } else { 0 })?;
+        list.add(page, read, !more);
+        // Files may have turned up since.
+        for i in &list.items { let key = i.id.to_string(); if self.store.get::<bool>("empty", &key) == Some(true) { self.store.remove("empty", &key)? } }
+        if !more { list.asked = now() }
+        list.save(&self.store)
+    }
+
+    /// Gets one more file, and says whether that was the last thing to do.
+    fn go_on_fetching(&mut self, f: &mut Fetching, tell: &impl Fn(News)) -> bool {
+        let key = f.release.key.clone();
+        let result = match f.step(&mut self.assembly, &self.store, &self.csdb.fetch, &self.downloads) {
+            Ok(Some((at, of))) => { tell(News::Fetching { key, at, of }); return false }
+            Ok(None) => { self.check_files(&f.release); Ok(()) }
+            Err(e) => { if e.is::<Absent>() { let _ = self.store.put("empty", &key, &true); } Err(e.to_string()) }
+        };
+        tell(News::Looked(key.clone()));
+        tell(News::Fetched { key, result });
+        true
     }
 
     /// Finds the picture and details for a release on screen.
@@ -289,6 +339,7 @@ impl<F: Fetch> Keeper<F> {
         let mut show: VecDeque<Release> = VecDeque::new();
         let mut looked: Option<Instant> = None;
         let mut party: Option<LookUp> = None;
+        let mut fetching: Option<Fetching> = None;
         // The competition that is open, if nothing says which it is on CSDb, and how many entries may still be tried.
         let mut unknown: Option<(i32, String, Option<String>, u8)> = None;
         loop {
@@ -297,7 +348,7 @@ impl<F: Fetch> Keeper<F> {
                 if looked.is_none() { tell(News::Checked) }
                 looked = Some(Instant::now());
             }
-            match asks.recv_timeout(if show.is_empty() && party.is_none() { Duration::from_secs(5) } else { Duration::ZERO }) {
+            match asks.recv_timeout(if show.is_empty() && party.is_none() && fetching.is_none() { Duration::from_secs(5) } else { Duration::ZERO }) {
                 Ok(Ask::Show(r)) => {
                     // Quick, so it doesn't wait its turn behind CSDb.
                     for x in &r { if self.check_files(x) { tell(News::Looked(x.key.clone())) } }
@@ -322,17 +373,22 @@ impl<F: Fetch> Keeper<F> {
                     let (number, releases) = match link { Linked::Event(n) => (Some(n), vec![]), Linked::Release(n) => (None, vec![n]) };
                     party = Some(LookUp { party: Party::new(&self.store, year, &name, version), number, by_name: false, pasted: true, guessed: false, releases })
                 }
+                Ok(Ask::Fresh { more }) => { let result = self.check_fresh(more).map_err(|e| e.to_string()); tell(News::Fresh(result)) }
+                Ok(Ask::Fetch(r)) => fetching = Some(Fetching::new(r)),
+                Ok(Ask::Forget) => fetching = None,
                 Ok(Ask::Library(l)) => { self.library = Some(l); self.recheck = true; looked = None }
                 Ok(Ask::Move { home, from, to }) => {
                     let done = place::copy(&self.store, &from, &to).and_then(|_| self.store.reopen(&to.db())).and_then(|_| place::remember(&home, &to));
                     let to = match done {
-                        Ok(()) => { self.pictures = to.pictures(); Ok(to) }
+                        Ok(()) => { (self.pictures, self.downloads) = (to.pictures(), to.downloads()); Ok(to) }
                         Err(e) => { let _ = self.store.reopen(&from.db()); Err(format!("Nothing was moved: {e}")) }
                     };
                     tell(News::Moved { from, to })
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) => if let Some(l) = party.as_mut() { if self.look_up(l, &tell) { party = None } }
+                // Somebody is waiting for these.
+                Err(RecvTimeoutError::Timeout) => if let Some(f) = fetching.as_mut() { if self.go_on_fetching(f, &tell) { fetching = None } }
+                    else if let Some(l) = party.as_mut() { if self.look_up(l, &tell) { party = None } }
                     else if let Some(r) = show.pop_front() { self.show(&r); if let Some(l) = self.guess(&mut unknown, &r) { party = Some(l) } tell(News::Looked(r.key)) }
             }
         }
