@@ -8,6 +8,7 @@ pub fn extension(p: &Path) -> String {
     p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 pub fn is_tape(p: &Path) -> bool { ["t64", "tap"].contains(&extension(p).as_str()) }
+pub fn is_cartridge(p: &Path) -> bool { extension(p) == "crt" }
 pub fn is_disk(p: &Path) -> bool { DISKS.contains(&extension(p).as_str()) }
 
 static MARKS: LazyLock<Vec<Regex>> = LazyLock::new(|| {

@@ -1,6 +1,6 @@
 import { Palette, ScrollView, ListView, LineEdit, ComboBox } from "std-widgets.slint";
 import { Tile, Row, Line, GroupLine, ItemLine, PartyLine, MoreLine, YearLink, Disk, DiskBox, C, Do, Btn, Mark, Pick, TileView, BoxView, BarMenu, Link, GroupName, Scan, Choice } from "parts.slint";
-import { Drive, Media, Medium } from "drive.slint";
+import { Drive, DriveTime, Medium } from "drive.slint";
 import { GameInfo, Near, Maker, GameView, WhichGame, Large } from "game.slint";
 export { Do, Medium }
 export struct SetupRow { name: string, about: string, fixed: bool }
@@ -127,19 +127,24 @@ export component App inherits Window {
     in property <string> status;
     in property <bool> playing;
     in property <[string]> disks;
-    in property <Media> drive-media;
+    in property <Medium> medium;
+    in property <string> running-name;
+    in property <string> running-key;
+    /// The Ultimate has been asked if it is there.
+    in property <bool> asking-ultimate;
+    property <bool> drive-waiting: fetching || asking-ultimate;
     property <bool> drive-full: playing && !showing;
-    property <string> side: disks.length > 1 && file-index < disks.length ? "Disk " + (file-index + 1) : "";
+    property <string> side: disks.length > 1 && file-index < disks.length ? disks[file-index] : "";
     /// What is in the drive, in words.
-    out property <string> in-drive: !drive-full ? "" : (drive-media.medium == Medium.cartridge ? "C64: " : drive-media.medium == Medium.tape ? "C2N: " : "1541: ") + drive-media.name + (side != "" ? ", " + side : "");
+    out property <string> in-drive: !drive-full ? "" : (medium == Medium.cartridge ? "C64: " : medium == Medium.tape ? "C2N: " : "1541: ") + running-name + (side != "" ? ", " + side : "");
     // The bar waits for it to come out.
     property <bool> emptying;
-    changed drive-full => { emptying = !drive-full; emptied.running = false; emptied.running = emptying; }
-    emptied := Timer { interval: 420ms; running: false; triggered => { root.emptying = false; self.running = false; } }
+    changed drive-full => { emptying = !drive-full; }
+    Timer { interval: DriveTime.emptying; running: root.emptying; triggered => { root.emptying = false; } }
     out property <bool> bar-open: status != "" || emptying;
     // Whether there was room for it while something was running. There is always room once the buttons are gone.
     property <bool> drive-fits;
-    out property <bool> drive-shown: bar-open && drive-fits && (drive-full || fetching || emptying);
+    out property <bool> drive-shown: bar-open && drive-fits && (drive-full || drive-waiting || emptying);
     in property <[string]> files;
     in property <int> file-index;
     in property <string> setup;
@@ -607,7 +612,7 @@ export component App inherits Window {
             if bar-open: Rectangle {
                 height: 52px; background: C.ink; clip: true;
                 property <bool> fits: self.width >= buttons.preferred-width + 300px;
-                property <bool> wanted: drive-full || fetching;
+                property <bool> wanted: drive-full || drive-waiting;
                 init => { drive-fits = fits; }
                 changed fits => { if (wanted) { drive-fits = fits; } }
                 changed wanted => { if (wanted) { drive-fits = fits; } }
@@ -626,7 +631,7 @@ export component App inherits Window {
                         if status != "": VerticalLayout { alignment: center; Chip { text: showing || on-ultimate || fetching ? "Stop" : playing ? "Close VICE" : "OK"; clicked => { root.close-vice(); } } }
                     }
                 }
-                if drive-shown: Drive { x: 32px; y: 0; media: { medium: drive-media.medium, name: drive-media.name, side: side, id: drive-media.id + "|" + file-index }; says: in-drive; loaded: drive-full; waiting: fetching; }
+                if drive-shown: Drive { x: 32px; y: 0; media: { medium: medium, name: running-name, side: side, id: running-key + "|" + file-index }; says: in-drive != "" ? in-drive : "Empty drive"; loaded: drive-full; waiting: drive-waiting; }
             }
         }
     }

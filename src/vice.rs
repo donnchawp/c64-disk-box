@@ -1,5 +1,5 @@
 //! Starts VICE with a chosen setup, and talks to it while it runs.
-use crate::{model::Kind, sides::{extension, is_tape}, store::Store, ultimate};
+use crate::{model::Kind, sides::{extension, is_cartridge, is_tape}, store::Store, ultimate};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
@@ -84,7 +84,7 @@ pub fn arguments(s: &Start) -> Vec<OsString> {
     a.push("+saveres".into());
     if tune { a.push(s.file.into()); return a }
     let mut add = |flag: &str, value: &Path| { a.push(flag.into()); a.push(value.into()) };
-    let cartridge_game = extension(s.file) == "crt";
+    let cartridge_game = is_cartridge(s.file);
     if let Some(c) = s.setup.cartridge.as_deref().filter(|_| !cartridge_game && s.memory.is_none()) { add("-cartcrt", c) }
     if let Some(f) = s.flip_list { add("-flipname", f) }
     add(if cartridge_game { "-cartcrt" } else { "-autostart" }, s.file);
@@ -373,7 +373,7 @@ impl Vice {
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
         let child = c.spawn().context("VICE didn't start")?;
-        let monitor = Monitor::new(port, extension(file) == "crt");
+        let monitor = Monitor::new(port, is_cartridge(file));
         // A tune plays without one.
         if program(file) != "vsid" { std::thread::spawn({ let m = monitor.clone(); move || m.connect() }); }
         *MONITOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(monitor.clone());

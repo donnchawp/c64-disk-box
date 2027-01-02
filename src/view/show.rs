@@ -135,7 +135,7 @@ impl View {
         if self.show.borrow().as_ref().is_none_or(|s| s.id != id) { return }
         let (r, again) = match next { Ok(n) => n, Err(e) => return self.end_show(&e.to_string()) };
         let (on, why) = self.show.borrow().as_ref().map(|s| (s.on.clone(), s.why)).unwrap_or_default();
-        let running = |player| Some(Running { release: r.clone(), player, files: vec![program.into()], disks: vec![], index: 0, memory: vec![], started: Instant::now() });
+        let running = |player| Some(Running { release: r.clone(), player, files: vec![program.into()], disks: vec![], index: 0, inside: 0, swaps: 0, memory: vec![], started: Instant::now() });
         if let Some(u) = on {
             *self.running.borrow_mut() = running(Player::Ultimate(u));
             self.window.set_on_ultimate(true);

@@ -3,6 +3,8 @@ import { C } from "parts.slint";
 
 /// What goes in, and what it goes into: a disk in a 1541, a cartridge in a C64 or a tape in a datasette.
 export enum Medium { disk, cartridge, tape }
+/// How long it takes to come out and drop away. The bar waits for that.
+export global DriveTime { out property <duration> out: 220ms; out property <duration> drop: 160ms; out property <duration> emptying: out + drop + 40ms; }
 export struct Media { medium: Medium, name: string, side: string, /* Tells it from others of the same name. */ id: string }
 
 component Label inherits Rectangle {
@@ -56,8 +58,7 @@ component Machine inherits Rectangle {
         Rectangle { x: shut ? 76px : 66px; y: 19px; width: 14px; height: 10px; border-radius: 2px; background: #8f8a99; animate x { duration: 110ms; } }
     }
     if medium == Medium.cartridge: Rectangle {
-        Rectangle { x: 7px; y: 7px; width: 4px; height: 3px; background: #c8443c; } Rectangle { x: 11px; y: 7px; width: 4px; height: 3px; background: #d98a3a; }
-        Rectangle { x: 15px; y: 7px; width: 4px; height: 3px; background: #d8c64a; } Rectangle { x: 19px; y: 7px; width: 4px; height: 3px; background: #4f9a55; } Rectangle { x: 23px; y: 7px; width: 4px; height: 3px; background: #4a6fb5; }
+        for colour[i] in [#c8443c, #d98a3a, #d8c64a, #4f9a55, #4a6fb5]: Rectangle { x: 7px + i * 4px; y: 7px; width: 4px; height: 3px; background: colour; }
         Text { x: 31px; y: 3px; text: "C64"; color: C.ink; font-size: 9px; font-weight: 700; }
         Lamp { x: 58px; y: 6px; on: lit; }
         // The keyboard.
@@ -84,33 +85,29 @@ export component Drive inherits Rectangle {
     property <Media> before;
     property <bool> held;
     property <bool> leaving;
-    property <bool> coming;
     property <bool> moving; property <duration> started; property <bool> blink;
     property <duration> t: moving ? animation-tick() - started : 0ms;
     // The old one comes out and drops away while the new one comes up.
     property <duration> wait: leaving ? 350ms : 0ms;
-    property <float> leaves: ease(t / 220ms);
-    property <float> drops: ease((t - 220ms) / 160ms);
+    property <float> leaves: ease(t / DriveTime.out);
+    property <float> drops: ease((t - DriveTime.out) / DriveTime.drop);
     property <float> rises: ease((t - wait) / 180ms);
     property <float> enters: ease((t - wait - 220ms) / 300ms);
     property <length> out: 12px;
     property <length> inside: -156px;
     property <bool> shut: held && (!moving || enters > 0.95);
     pure function ease(x: float) -> float { let c = clamp(x, 0, 1); return c * c * (3 - 2 * c); }
-    function start() { started = animation-tick(); moving = true; finish.running = false; finish.running = true; }
-    function put-in() {
-        if (!loaded) { return; }
-        before = in-it; leaving = held; in-it = media; held = true; coming = true;
-        start();
-    }
-    function take-out() {
-        if (!held) { return; }
-        before = in-it; leaving = true; held = false; coming = false;
-        start();
+    function swap() {
+        if (!loaded && !held) { return; }
+        before = in-it; leaving = held; held = loaded;
+        if (loaded) { in-it = media; }
+        started = animation-tick(); moving = true;
+        // Turning it off and on again wouldn't start it afresh.
+        finish.running = true; finish.restart();
     }
     property <string> which: loaded ? media.id : "";
-    init => { put-in(); }
-    changed which => { if (loaded) { put-in(); } else { take-out(); } }
+    init => { swap(); }
+    changed which => { swap(); }
     finish := Timer { interval: 1000ms; running: false; triggered => { root.moving = false; self.running = false; } }
     Timer { interval: 350ms; running: root.waiting; triggered => { root.blink = !root.blink; } }
 
@@ -119,7 +116,7 @@ export component Drive inherits Rectangle {
     Rectangle {
         x: 92px; width: 180px; height: 52px; clip: true;
         if moving && leaving: Shown { x: inside + (out - inside) * leaves; y: 9px + 46px * drops; m: before; }
-        if moving && coming: Shown { x: out + (inside - out) * enters; y: 55px - 46px * rises; m: in-it; }
+        if moving && held: Shown { x: out + (inside - out) * enters; y: 55px - 46px * rises; m: in-it; }
     }
     Machine { y: 5px; medium: held || moving ? in-it.medium : Medium.disk; shut: root.shut; lit: waiting ? blink : root.shut; }
 }

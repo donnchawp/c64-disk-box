@@ -1219,6 +1219,7 @@ fn a_show_goes_on_by_itself_in_one_vice() {
         v.window.invoke_open_settings();
         s.until("another", || watched(&v).len() > 3);
         assert!(v.window.get_showing() && v.window.get_page() == Page::Settings);
+        assert!(!v.window.get_drive_shown(), "an intro comes without a disk");
         v.window.invoke_close_vice();
         assert!(!v.window.get_showing() && v.window.get_status().is_empty());
         let had = watched(&v).len();
@@ -1884,6 +1885,7 @@ fn stopping_while_it_is_being_fetched_starts_nothing() {
         v.window.global::<Do>().invoke_run("600".into());
         assert!(v.window.get_fetching() && v.window.get_status().contains("Getting New 600"), "{}", v.window.get_status());
         s.until("the first file", || asked(&c, "/bin/") > 0);
+        assert_eq!((v.window.get_drive_shown(), v.window.get_in_drive().as_str()), (true, ""), "an empty drive waits for it");
         v.window.invoke_close_vice();
         assert!(!v.window.get_fetching() && v.window.get_status().is_empty());
         s.run(900);
@@ -2027,8 +2029,8 @@ fn whatever_runs_goes_into_the_machine_it_was_made_for_and_comes_out_when_it_is_
             v.window.invoke_close_vice();
             s.run(50);
             assert_eq!((v.window.get_in_drive().as_str(), v.window.get_bar_open()), ("", true), "it is still coming out");
-            s.until("the bar goes away", || !v.window.get_bar_open());
         }
+        s.until("the bar goes away", || !v.window.get_bar_open());
     })
 }
 
@@ -2040,15 +2042,60 @@ fn the_drive_has_the_disk_that_is_really_in() {
             let (w, m) = (World::new(), Pretend { refuses, ..Default::default() }.on());
             for_the_ultimate(&w, &m.address);
             let v = run_first(s, &w);
+            s.run_unanswered(50);
+            assert!(v.window.get_status().contains("looking for") && v.window.get_drive_shown(), "{}", v.window.get_status());
             s.until("the first side", || v.window.get_status().contains("aren't kept"));
             assert!(v.window.get_in_drive().ends_with(", Disk 1"), "{}", v.window.get_in_drive());
             v.window.invoke_play_file(1);
             assert!(v.window.get_in_drive().ends_with(", Disk 2"), "{}", v.window.get_in_drive());
             if refuses == "none" { s.run(300) } else { s.until("it says so", || v.window.get_status().contains("Couldn't change")) }
             assert!(v.window.get_in_drive().ends_with(if refuses == "none" { ", Disk 2" } else { ", Disk 1" }), "{}", v.window.get_in_drive());
+            if refuses != "none" {
+                // Both are asked for before either is refused.
+                for i in [1, 0] { v.window.invoke_play_file(i) }
+                s.run(400);
+                assert!(v.window.get_in_drive().ends_with(", Disk 1") && v.window.get_file_index() == 0, "{}", v.window.get_in_drive());
+            }
             v.window.invoke_close_vice();
             s.run(100);
         }
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_disk_that_vice_did_not_take_is_not_shown_in_the_drive() {
+    on_stage(|s| {
+        let w = World::new();
+        fs::write(w.at("vice/x64sc"), "#!/bin/sh\nexec sleep 30\n").unwrap();
+        let v = run_first(s, &w);
+        s.run(50);
+        v.window.invoke_play_file(1);
+        s.until("it says so", || v.window.get_status().contains("isn't answering"));
+        assert!(v.window.get_in_drive().ends_with(", Disk 1") && v.window.get_file_index() == 0, "{}", v.window.get_in_drive());
+        v.window.invoke_close_vice();
+    })
+}
+
+/// The timer that ended the first slide used to end the next one too.
+#[cfg(unix)]
+#[test]
+fn a_disk_swapped_soon_after_another_is_still_seen_going_in() {
+    on_stage(|s| {
+        let (w, m) = (World::new(), Pretend::default().on());
+        for_the_ultimate(&w, &m.address);
+        let v = run_first(s, &w);
+        s.until("the first side", || v.window.get_status().contains("aren't kept"));
+        s.run(700);
+        v.window.invoke_play_file(1);
+        s.run(400);
+        // Nothing but a disk's label has this colour, and it is out of sight once the disk is in.
+        let label = Rgb565Pixel::from(slint::Rgb8Pixel::new(0xe9, 0xe5, 0xd8)).0;
+        let seen = || s.picture()[808 * 1200..].iter().filter(|p| **p == label).count();
+        let (mut most, t) = (0, Instant::now());
+        while t.elapsed() < Duration::from_millis(500) { most = most.max(seen()); s.run(20) }
+        assert!(most > 1000, "{most}");
+        assert!(seen() < 200, "it is in by now: {}", seen());
     })
 }
 

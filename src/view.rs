@@ -7,7 +7,7 @@ use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Pat
 #[allow(clippy::all, dead_code)]
 mod ui { slint::include_modules!(); }
 pub use ui::{App as Window, Do, GroupList, Line, Page, Scan, Tile};
-use ui::{Disk, DiskBox, FileRow, KindRow, Media, Medium, Row, SetupRow, YearLink};
+use ui::{Disk, DiskBox, FileRow, KindRow, Medium, Row, SetupRow, YearLink};
 
 mod fresh;
 mod game;
@@ -36,7 +36,7 @@ const TYPING: Duration = Duration::from_millis(700);
 struct Card { releases: Vec<Release>, reason: String, place: u32, new: bool, /** Of the same game, if it is worth saying. */ others: usize, /** GameBase's number for it, and which files are it, if a disk remembers that. */ game: Option<u32>, files: Vec<String> }
 
 enum Player { Vice(Vice), Ultimate(Ultimate) }
-struct Running { release: Release, player: Player, files: Vec<PathBuf>, disks: Vec<PathBuf>, index: usize, memory: Vec<PathBuf>, started: Instant }
+struct Running { release: Release, player: Player, files: Vec<PathBuf>, disks: Vec<PathBuf>, /** The disk last asked for. */ index: usize, /** The disk that went in last. */ inside: usize, /** How many swaps have been asked for. */ swaps: usize, memory: Vec<PathBuf>, started: Instant }
 /// Something to run, worked out from the library. The first `count` files are its disks, in order.
 struct Chosen { release: Release, files: Vec<PathBuf>, count: usize, index: usize, /** Images of a memory expansion, and the one to use. */ memory: Vec<PathBuf>, image: Option<PathBuf>, setup: Setup, /** Its old saves were set aside when it was sent to the Ultimate. */ set_aside: bool }
 impl Chosen { fn file(&self) -> &Path { &self.files[self.index] } }
@@ -463,7 +463,7 @@ impl View {
             let _ = vice::choose_for_release(&v.store, &key, &name);
             v.run(&key, Some(file))
         });
-        on!(on_type_run, |v| { v.window.set_can_type_run(false); v.monitor(|m| m.type_run()) });
+        on!(on_type_run, |v| { v.window.set_can_type_run(false); v.monitor(|m| m.type_run(), |_, _| ()) });
         on!(on_close_vice, |v| v.stop());
         on!(on_fix_disks, |v| v.fix_disks());
         on!(on_toggle_disk, |v, i| v.toggle_disk(i as usize));
@@ -1459,6 +1459,7 @@ impl View {
         self.turn.set(self.turn.get() + 1);
         self.stop_fetching();
         let looking = self.waiting.borrow_mut().take().is_some();
+        self.window.set_asking_ultimate(false);
         let on_ultimate = self.window.get_on_ultimate();
         self.window.set_on_ultimate(false);
         let old = self.running.borrow_mut().take().map(|r| r.player);
@@ -1559,7 +1560,7 @@ impl View {
         let copies = match self.copies(&c) { Ok(x) => x, Err(e) => return self.say(&e.to_string()) };
         let vice = match Vice::start(&bin, &c.setup, &copies.first, &copies.disks, c.image.as_deref(), &self.place.borrow().vice()) { Ok(v) => v, Err(e) => return self.say(&e.to_string()) };
         self.port.store(vice.port, Ordering::SeqCst);
-        let by_hand = vice::program(&copies.first) != "vsid" && crate::sides::extension(&copies.first) != "crt" && vice::has_cartridge(&c.setup) && c.image.is_none();
+        let by_hand = vice::program(&copies.first) != "vsid" && !crate::sides::is_cartridge(&copies.first) && vice::has_cartridge(&c.setup) && c.image.is_none();
         if by_hand { self.type_run_when_loaded(vice.port, vice.monitor.clone()) }
         let says = why.map(|t| format!(" in VICE: {t}")).unwrap_or_default();
         self.show_running(c, Player::Vice(vice), copies, &says)
@@ -1579,6 +1580,7 @@ impl View {
         let (u, disk) = (self.ultimate(at), is_disk(c.file()));
         self.window.set_status(format!("{}: looking for your Ultimate 64…", c.release.name).into());
         self.window.set_on_ultimate(true);
+        self.window.set_asking_ultimate(true);
         *self.waiting.borrow_mut() = Some(c);
         let asked = u.clone();
         // It changes nothing, so it needn't wait for its turn.
@@ -1587,6 +1589,7 @@ impl View {
             v.away.set(there == Err(Trouble::Silent));
             if v.turn.get() != turn { return }
             let Some(c) = v.waiting.borrow_mut().take() else { return };
+            v.window.set_asking_ultimate(false);
             match there { Ok(()) => v.start_ultimate(u, c), Err(t) => v.use_vice(c, t) }
         })
     }
@@ -1661,9 +1664,10 @@ impl View {
         w.set_memory_name(image.as_deref().map(file_name).unwrap_or_default().into());
         w.set_setup(if tune { "" } else { setup.name.as_str() }.into());
         w.set_playing(true);
-        let medium = if crate::sides::is_tape(&files[index]) { Medium::Tape } else if crate::sides::extension(&files[index]) == "crt" { Medium::Cartridge } else { Medium::Disk };
-        w.set_drive_media(Media { medium, name: r.name.as_str().into(), id: r.key.as_str().into(), side: Default::default() });
-        *self.running.borrow_mut() = Some(Running { release: r, player, files, disks: copies.disks, index, memory, started: Instant::now() });
+        w.set_medium(if crate::sides::is_tape(&files[index]) { Medium::Tape } else if crate::sides::is_cartridge(&files[index]) { Medium::Cartridge } else { Medium::Disk });
+        w.set_running_name(r.name.as_str().into());
+        w.set_running_key(r.key.as_str().into());
+        *self.running.borrow_mut() = Some(Running { release: r, player, files, disks: copies.disks, index, inside: index, swaps: 0, memory, started: Instant::now() });
     }
 
     /// With a cartridge in, VICE loads the program but doesn't start it.
@@ -1681,12 +1685,16 @@ impl View {
     }
 
     fn vice_monitor(&self) -> Option<Monitor> { match &self.running.borrow().as_ref()?.player { Player::Vice(v) => Some(v.monitor.clone()), Player::Ultimate(_) => None } }
-    /// Talks to VICE without holding up the window.
-    fn monitor(&self, job: impl FnOnce(Monitor) -> Result<()> + Send + 'static) {
+    /// Talks to VICE without holding up the window. `then` is told whether it worked, unless VICE was closed meanwhile.
+    fn monitor(&self, job: impl FnOnce(Monitor) -> Result<()> + Send + 'static, then: impl FnOnce(&View, bool) + Send + 'static) {
         let (port, asker) = (self.port.load(Ordering::SeqCst), self.number_opened);
         let Some(monitor) = self.vice_monitor() else { return };
-        std::thread::spawn(move || if let Err(e) = job(monitor) {
-            tell(asker, move |v| if v.port.load(Ordering::SeqCst) == port { v.window.set_status(e.to_string().into()) })
+        std::thread::spawn(move || {
+            let done = job(monitor);
+            tell(asker, move |v| if v.port.load(Ordering::SeqCst) == port {
+                if let Err(e) = &done { v.window.set_status(e.to_string().into()) }
+                then(&v, done.is_ok())
+            })
         });
     }
 
@@ -1698,18 +1706,22 @@ impl View {
     fn play_file(&self, i: usize) {
         let Some((key, file, swap)) = self.running.borrow().as_ref().and_then(|r| Some((r.release.key.clone(), r.files.get(i)?.clone(), r.disks.get(i).cloned().filter(|_| r.index < r.disks.len())))) else { return };
         let Some(copy) = swap else { return self.run(&key, Some(file)) };
-        let was = self.running.borrow_mut().as_mut().map_or(i, |r| std::mem::replace(&mut r.index, i));
+        let n = self.running.borrow_mut().as_mut().map_or(0, |r| { r.index = i; r.swaps += 1; r.swaps });
         self.window.set_file_index(i as i32);
         let there = match self.running.borrow().as_ref().map(|r| &r.player) { Some(Player::Ultimate(u)) => Some(u.clone()), _ => None };
         match there {
             Some(u) => self.send_errand(move || u.insert(&copy), move |v, done| {
-                let Err(t) = done else { return v.say_there() };
-                v.window.set_status(format!("Couldn't change the disk: {t}.").into());
-                // The one before is still in, unless another has been asked for since.
-                if let Some(r) = v.running.borrow_mut().as_mut().filter(|r| r.index == i) { r.index = was; v.window.set_file_index(was as i32) }
+                v.swapped(i, n, done.is_ok());
+                match done { Ok(()) => v.say_there(), Err(t) => v.window.set_status(format!("Couldn't change the disk: {t}.").into()) }
             }),
-            None => self.monitor(move |m| m.insert(&copy)),
+            None => self.monitor(move |m| m.insert(&copy), move |v, ok| v.swapped(i, n, ok)),
         }
+    }
+    /// Disk `i` went in or didn't, as the `n`th swap. If it didn't, the one that is really in is shown, unless another has been asked for since.
+    fn swapped(&self, i: usize, n: usize, ok: bool) {
+        let mut running = self.running.borrow_mut();
+        let Some(r) = running.as_mut() else { return };
+        if ok { r.inside = i } else if r.swaps == n { r.index = r.inside; self.window.set_file_index(r.inside as i32) }
     }
 
     // Putting disks in order
