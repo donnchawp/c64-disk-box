@@ -487,3 +487,21 @@ fn the_setup_chosen_to_replace_the_ultimate_is_used() {
     remove_setup(&s, "Action Replay").unwrap();
     assert_eq!(name(Kind::Demo, "a.d64"), "Standard C64");
 }
+
+#[test]
+fn without_an_address_for_the_ultimate_its_replacement_is_used() {
+    use crate::{model::Kind, store::Store};
+    let d = tempfile::tempdir().unwrap();
+    let s = Store::open(&d.path().join("a.db")).unwrap();
+    let at = crate::ultimate::Address::new("192.168.1.64", "").unwrap();
+    crate::ultimate::save(&s, Some(&at)).unwrap();
+    choose_for_kind(&s, Kind::Demo, "Ultimate 64").unwrap();
+    choose_instead(&s, "My VICE").unwrap();
+    let demo = || setup_for(&s, "", Kind::Demo, Path::new("a.d64")).name;
+    assert_eq!(demo(), "Ultimate 64");
+    crate::ultimate::save(&s, None).unwrap();
+    assert_eq!(demo(), "My VICE");
+    // Once it has an address again, it is used again.
+    crate::ultimate::save(&s, Some(&at)).unwrap();
+    assert_eq!(demo(), "Ultimate 64");
+}

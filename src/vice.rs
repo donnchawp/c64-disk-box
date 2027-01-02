@@ -63,7 +63,9 @@ pub fn replacement(s: &Store) -> Setup {
 fn choose(s: &Store, key: &str, kind: Kind, file: &Path, all: Vec<Setup>) -> Setup {
     let kind = if is_tape(file) { TAPES } else { kind.label() };
     [("release setup", key), ("kind setup", kind)].iter().filter_map(|(space, k)| s.get::<String>(space, k))
-        .find_map(|n| all.iter().find(|x| x.name == n).cloned()).unwrap_or_else(|| all[0].clone())
+        .find_map(|n| all.iter().find(|x| x.name == n).cloned())
+        // The Ultimate may have been chosen and then lost its address.
+        .unwrap_or_else(|| if !is_tape(file) && s.get::<String>("kind setup", kind).is_some_and(|n| n == ULTIMATE) { replacement(s) } else { all[0].clone() })
 }
 
 /// What the default settings start as: anything not named here is VICE's default.
