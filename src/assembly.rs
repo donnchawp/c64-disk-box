@@ -1,10 +1,10 @@
 //! CSDb's numbers for releases, from Assembly64's own server.
-use crate::{csdb::{contact, now, Fetch, Kept, Manners, MONTH}, index::plain, model::{Kind, Release}, party::holds_parties, store::Store};
+use crate::{fresh::{File as Listed, Item as New, PAGE}, csdb::{contact, now, Fetch, Kept, Manners, MONTH}, index::plain, model::{Kind, Release}, party::holds_parties, store::Store};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::{collections::{HashMap, HashSet}, fs::{self, File}, path::PathBuf, sync::Arc, time::Duration};
 
-const SEARCH: &str = "https://hackerswithstyle.se/leet/search/aql/0/";
+const SERVER: &str = "https://hackerswithstyle.se/leet/search";
 /// The most answers to ask for at once. If all are used, there may be more.
 const MOST: usize = 50;
 /// Where the numbers are kept. A release's own key never changes because of one.
@@ -13,6 +13,11 @@ const NUMBERS: &str = "number";
 /// Something the server has. If several groups made it, it only says which was first.
 struct Item { id: u32, name: String, group: String, year: i32, kind: Kind }
 
+/// What the server's categories hold, if they are from CSDb.
+pub(crate) fn kind_of(category: u32) -> Option<Kind> {
+    Some(match category { 0 | 10 => Kind::Game, 1 => Kind::Demo, 3 => Kind::Graphics, 4 => Kind::Music, 5 => Kind::Discmag, 8 => Kind::Tool, 2 | 6 | 7 | 9 => Kind::Other, _ => return None })
+}
+
 fn read(reply: &[u8]) -> Result<Answer> {
     #[derive(Deserialize)]
     struct Raw { id: String, name: Option<String>, group: Option<String>, year: Option<i32>, category: u32 }
@@ -20,7 +25,7 @@ fn read(reply: &[u8]) -> Result<Answer> {
     let whole = all.len() < MOST;
     let items = all.into_iter().filter_map(|r| {
         // Only these are from CSDb, where the number is CSDb's own.
-        let kind = match r.category { 0 | 10 => Kind::Game, 1 => Kind::Demo, 3 => Kind::Graphics, 4 => Kind::Music, 5 => Kind::Discmag, 8 => Kind::Tool, 2 | 6 | 7 | 9 => Kind::Other, _ => return None };
+        let kind = kind_of(r.category)?;
         Some(Item { id: r.id.parse().ok()?, name: plain(&r.name?), group: plain(&r.group.unwrap_or_default()), year: r.year.unwrap_or(0), kind })
     }).collect();
     Ok(Answer { items, whole })
@@ -81,19 +86,48 @@ impl Assembly {
 
     fn ask(&mut self, store: &Store, fetch: &impl Fetch, query: &str) -> Result<Arc<Answer>> {
         if let Some(a) = self.lately.get(query) { return Ok(a.clone()) }
-        if !self.ours() { anyhow::bail!("another copy of the app is asking") }
         let safe: String = query.bytes().map(|b| if b.is_ascii_alphanumeric() || b":.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-        let mut answer = None;
-        self.manners.ask(store, || {
-            let reply = fetch.assembly(&format!("{SEARCH}{MOST}?query={safe}"))?;
-            // A page saying that it is busy is trouble too.
-            answer = Some(read(&reply)?);
-            Ok(reply)
-        })?;
+        let answer = self.get(store, fetch, &format!("aql/0/{MOST}?query={safe}"), read)?;
         if self.lately.len() >= 200 { self.lately.clear() }
-        let a = Arc::new(answer.context("no answer")?);
+        let a = Arc::new(answer);
         self.lately.insert(query.into(), a.clone());
         Ok(a)
+    }
+
+    /// Asks for one thing.
+    fn get<T>(&mut self, store: &Store, fetch: &impl Fetch, what: &str, read: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
+        if !self.ours() { anyhow::bail!("another copy of the app is asking") }
+        let mut answer = None;
+        self.manners.ask(store, || {
+            let reply = fetch.assembly(&format!("{SERVER}/{what}"))?;
+            // A page saying that it is busy is trouble too.
+            answer = Some(read(&reply)?);
+            Ok(vec![])
+        })?;
+        answer.context("no answer")
+    }
+
+    /// What was added in the last month, newest first, after the first `from`. Also says how many there were with those that are of no use.
+    pub fn latest(&mut self, store: &Store, fetch: &impl Fetch, from: usize) -> Result<(Vec<New>, usize)> {
+        #[derive(Deserialize)]
+        struct Raw { id: String, name: Option<String>, group: Option<String>, released: Option<String>, updated: Option<String>, category: u32, #[serde(rename = "aiContent", default)] ai: bool }
+        self.get(store, fetch, &format!("aql/{from}/{PAGE}?query=repo:csdb%20latest:1month"), |reply| {
+            let all: Vec<Raw> = serde_json::from_slice(reply)?;
+            let count = all.len();
+            Ok((all.into_iter().filter_map(|r| {
+                kind_of(r.category)?;
+                Some(New { id: r.id.parse().ok()?, category: r.category, name: r.name?, group: r.group.unwrap_or_default(), date: r.released, added: r.updated?, ai: r.ai })
+            }).collect(), count))
+        })
+    }
+    /// The files of a release.
+    pub fn files(&mut self, store: &Store, fetch: &impl Fetch, category: u32, id: u32) -> Result<Vec<Listed>> {
+        #[derive(Deserialize)]
+        struct Raw { #[serde(rename = "contentEntry")] all: Vec<Listed> }
+        self.get(store, fetch, &format!("entries/{id}/{category}"), |reply| Ok(serde_json::from_slice::<Raw>(reply)?.all))
+    }
+    pub fn file(&mut self, store: &Store, fetch: &impl Fetch, category: u32, id: u32, file: u32) -> Result<Vec<u8>> {
+        self.get(store, fetch, &format!("bin/{id}/{category}/{file}"), |reply| Ok(reply.to_vec()))
     }
 
     fn ours(&mut self) -> bool {

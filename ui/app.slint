@@ -6,7 +6,7 @@ export struct SetupRow { name: string, about: string, fixed: bool }
 export struct KindRow { kind: string, setup: string }
 export struct FileRow { name: string, disk: int }
 export struct GroupList { id: int, lines: [Line], stamp: int }
-export enum Page { mixed, box, tiles, versions, settings, disks, empty, found, group, competitions, old, show, game }
+export enum Page { mixed, box, tiles, versions, settings, disks, empty, found, group, competitions, old, show, game, fresh }
 
 component Chip inherits Rectangle {
     in property <string> text; in property <bool> on; callback clicked;
@@ -22,7 +22,8 @@ component Tiles inherits ListView {
     in property <int> stamp;
     changed stamp => { self.content-y = 0; }
     for r in rows: Rectangle {
-        height: r.header != "" ? 46px : 206px;
+        height: r.more ? 58px : r.header != "" ? 46px : 206px;
+        if r.more: Btn { x: 32px; y: 6px; width: self.min-width; strong: false; text: "Show more"; clicked => { Do.show-more(); } }
         if r.header != "": Text { x: 32px; y: 14px; text: r.header; font-size: 18px; font-weight: 700; color: C.ink; }
         for t[i] in r.tiles: TileView { x: 32px + i * 212px; y: 0; tile: t; }
     }
@@ -85,6 +86,15 @@ export component App inherits Window {
     in property <[Row]> box-rows;
     in property <[Row]> tile-rows;
     in property <[Row]> version-rows;
+    // What was just released.
+    in property <[Row]> fresh-rows;
+    in property <string> fresh-summary;
+    in property <bool> fresh-busy;
+    in property <int> fresh-kind;
+    in property <int> fresh-stamp;
+    callback open-fresh();
+    callback check-fresh();
+    callback set-fresh-kind(int);
     in property <string> versions-heading;
     in property <[string]> kinds;
     in property <int> kind;
@@ -122,6 +132,8 @@ export component App inherits Window {
     in property <bool> can-type-run;
     /// It is running on the Ultimate, or about to.
     in property <bool> on-ultimate;
+    /// Its files are on their way.
+    in property <bool> fetching;
     in property <bool> can-fix;
     in property <string> file-name;
     in property <[string]> memory;
@@ -265,8 +277,8 @@ export component App inherits Window {
                     shelf := VerticalLayout {
                         alignment: start; spacing: 2px;
                         for b in boxes: BoxView {
-                            box: b; open: b.opens == 1 ? page == Page.competitions : b.opens == 2 ? page == Page.old : b.opens == 3 ? page == Page.show : b.name == root.open-box; selected: root.selected;
-                            toggle => { if (b.opens == 1) { root.open-competitions(); } else if (b.opens == 2) { root.open-old(); } else if (b.opens == 3) { root.open-show(); } else { root.open-box = root.open-box == b.name ? "" : b.name; } }
+                            box: b; open: b.opens == 1 ? page == Page.competitions : b.opens == 2 ? page == Page.old : b.opens == 3 ? page == Page.show : b.opens == 4 ? page == Page.fresh : b.name == root.open-box; selected: root.selected;
+                            toggle => { if (b.opens == 1) { root.open-competitions(); } else if (b.opens == 2) { root.open-old(); } else if (b.opens == 3) { root.open-show(); } else if (b.opens == 4) { root.open-fresh(); } else { root.open-box = root.open-box == b.name ? "" : b.name; } }
                             pick(id) => { root.open(id); }
                         }
                     }
@@ -434,6 +446,16 @@ export component App inherits Window {
                     Lines { lines: old-lines; }
                 }
                 VerticalLayout {
+                    visible: page == Page.fresh; width: 100%; height: 100%;
+                    VerticalLayout {
+                        padding: 32px; padding-bottom: 10px; spacing: 12px; vertical-stretch: 0;
+                        HorizontalLayout { spacing: 12px; Heading { text: "Just released"; horizontal-stretch: 1; } Btn { strong: false; enabled: !fresh-busy; text: fresh-busy ? "Checking…" : "Check again"; clicked => { root.check-fresh(); } } }
+                        Kinds { kinds: kinds; kind: fresh-kind; pick(i) => { root.set-fresh-kind(i); } }
+                        Plain { text: fresh-summary; }
+                    }
+                    Tiles { rows: fresh-rows; stamp: fresh-stamp; }
+                }
+                VerticalLayout {
                     visible: page == Page.show; width: 100%; height: 100%;
                     VerticalLayout {
                         padding: 32px; padding-bottom: 10px; spacing: 12px; vertical-stretch: 0;
@@ -494,7 +516,7 @@ export component App inherits Window {
                         HorizontalLayout { spacing: 12px; Btn { strong: false; text: "Back"; clicked => { root.back(); } } Heading { text: "Settings"; horizontal-stretch: 1; } }
                         Head2 { text: "CSDb"; }
                         Plain { text: "CSDb asks every program for an address where they can reach you. Use the one you registered with. It is sent only to csdb.dk. Without it, there are no screenshots, ratings or exact dates."; }
-                        Plain { text: "CSDb knows releases by number. If your library doesn't say what it is, the name and group are sent to Assembly64's server to find it. Nothing about you is sent."; }
+                        Plain { text: "CSDb knows releases by number. If your library doesn't say what it is, the name and group are sent to Assembly64's server to find it. Just released gets its list from there too, and the files of anything you run from it. Nothing about you is sent."; }
                         HorizontalLayout { spacing: 8px; alignment: start; address := LineEdit { width: 300px; text: root.email; placeholder-text: "Your e-mail address"; accepted(t) => { root.save-email(t); } } Btn { text: "Save"; clicked => { root.save-email(address.text); } } Plain { text: email-message; vertical-alignment: center; } }
                         Rectangle { height: 6px; }
                         Head2 { text: "Which setup runs what"; }
@@ -545,7 +567,7 @@ export component App inherits Window {
                         HorizontalLayout { spacing: 12px; Text { width: 100px; text: "Assembly64"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: library-place; horizontal-stretch: 1; vertical-alignment: center; } Btn { strong: false; text: "Change…"; clicked => { root.choose-library(); } } }
                         HorizontalLayout { spacing: 12px; Text { width: 100px; text: "VICE"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: vice-place; horizontal-stretch: 1; vertical-alignment: center; } Btn { strong: false; text: "Change…"; clicked => { root.choose-vice(); } } }
                         HorizontalLayout { spacing: 12px; Text { width: 100px; text: "Your disks"; color: C.ink; font-size: 14px; vertical-alignment: center; } Plain { text: our-place; horizontal-stretch: 1; vertical-alignment: center; } Btn { strong: false; text: "Change…"; clicked => { root.choose-place(); } } }
-                        Plain { text: "Everything this app keeps is in that folder: your boxes and stars, screenshots, and disks you saved to. Changing it moves them all."; }
+                        Plain { text: "Everything this app keeps is in that folder: your boxes and stars, screenshots, disks you saved to, and what was fetched from Just released. Changing it moves them all."; }
                         Rectangle { height: 6px; }
                         Head2 { text: "GameBase64"; }
                         Plain { text: "If you have the GameBase64 collection, choose the folder with its .sqlitedb file in it. Click the name of a game to see its screenshots, covers, adverts, manual and notes. This app never changes that folder."; }
@@ -580,7 +602,7 @@ export component App inherits Window {
                     if playing && can-fix: VerticalLayout { alignment: center; Chip { text: "Fix disks"; clicked => { root.fix-disks(); } } }
                     if playing && setup != "": VerticalLayout { alignment: center; BarMenu { width: 150px; items: Do.setups; current: setup; chosen(i) => { root.play-setup(Do.setups[i]); } } }
                     if showing: VerticalLayout { alignment: center; Chip { text: "Next"; clicked => { root.next-intro(); } } }
-                    VerticalLayout { alignment: center; Chip { text: showing || on-ultimate ? "Stop" : playing ? "Close VICE" : "OK"; clicked => { root.close-vice(); } } }
+                    VerticalLayout { alignment: center; Chip { text: showing || on-ultimate || fetching ? "Stop" : playing ? "Close VICE" : "OK"; clicked => { root.close-vice(); } } }
                 }
             }
         }

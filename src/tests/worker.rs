@@ -368,3 +368,105 @@ fn without_the_drive_the_old_disk_there_is_stays() {
     assert!(k.make_old(1950, &index).is_err());
     assert!(!k.store.has("old disk", "1950"));
 }
+
+/// Assembly64's server with one demo, number 7, that has two disks.
+#[derive(Clone, Default)]
+struct Served(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+impl Fetch for Served {
+    fn get(&self, _: &str, _: &str) -> Result<Vec<u8>> { bail!("CSDb is down") }
+    fn assembly(&self, url: &str) -> Result<Vec<u8>> {
+        self.0.lock().unwrap().push(url.into());
+        if url.contains("/aql/0/") { return Ok(br#"[{"id":"7","category":1,"name":"New","group":"G","released":"1989-07-01","updated":"2027-01-01 17:14:21"}]"#.to_vec()) }
+        if url.contains("/entries/") { return Ok(br#"{"contentEntry":[{"id":0,"path":"a1.d64","size":4},{"id":1,"path":"a2.d64","size":4}]}"#.to_vec()) }
+        Ok(b"data".to_vec())
+    }
+}
+/// Runs a worker with that server until `until` has had enough news, and gives all of it.
+fn served(w: &World, asks: Vec<Ask>, until: impl Fn(&News) -> bool + Send + 'static) -> (Vec<News>, Served) {
+    let (server, k) = (Served::default(), w.keeper());
+    let k = Keeper::new(k.store, k.library, Csdb::new(server.clone(), Duration::ZERO), k.updates, k.pictures);
+    let (ask, heard) = std::sync::mpsc::channel();
+    let (tell, news) = std::sync::mpsc::channel();
+    for a in asks { ask.send(a).unwrap() }
+    let t = std::thread::spawn(move || k.run(heard, move |n| { let _ = tell.send(n); }));
+    let mut all = vec![];
+    while let Ok(n) = news.recv_timeout(Duration::from_secs(3)) { all.push(n); if until(&all[all.len() - 1]) { break } }
+    drop(ask);
+    t.join().unwrap();
+    (all, server)
+}
+fn fresh_release() -> crate::model::Release { crate::fresh::Item { id: 7, category: 1, name: "New".into(), group: "G".into(), date: None, added: String::new(), ai: false }.release() }
+
+#[test]
+fn what_was_just_released_is_listed_and_kept() {
+    let w = World::new();
+    let (news, _) = served(&w, vec![Ask::Fresh { more: false }], |n| matches!(n, News::Fresh(_)));
+    assert!(news.contains(&News::Fresh(Ok(()))), "{news:?}");
+    let l = crate::fresh::List::load(&w.keeper().store);
+    assert_eq!((l.items.len(), l.items[0].name.as_str(), l.more), (1, "New", false));
+    assert!(l.asked > 0);
+}
+
+#[test]
+fn a_fetched_release_is_ready_and_says_its_format() {
+    let w = World::new();
+    let (news, _) = served(&w, vec![Ask::Fetch(fresh_release())], |n| matches!(n, News::Fetched { .. }));
+    assert!(news.contains(&News::Fetching { key: "7".into(), at: 2, of: 2 }), "{news:?}");
+    assert!(news.contains(&News::Fetched { key: "7".into(), result: Ok(()) }), "{news:?}");
+    assert!(w.at("Downloads/1/7/a2.d64").is_file());
+    assert_eq!(w.keeper().store.get::<String>("format", "7"), Some("D64".into()));
+}
+
+#[test]
+fn a_fetch_that_was_cancelled_leaves_nothing() {
+    let w = World::new();
+    let (news, server) = served(&w, vec![Ask::Fetch(fresh_release()), Ask::Forget, Ask::Fresh { more: false }], |n| matches!(n, News::Fresh(_)));
+    assert!(!news.iter().any(|n| matches!(n, News::Fetched { .. })), "{news:?}");
+    assert!(!w.at("Downloads/1/7").exists());
+    assert!(!server.0.lock().unwrap().iter().any(|u| u.contains("/bin/")));
+}
+
+#[test]
+fn fetched_files_go_once_an_update_has_brought_the_release() {
+    let w = World::new();
+    touch(&w.at("Downloads"), "1/7/a1.d64");
+    touch(&w.at("Downloads"), "1/8/b.d64");
+    w.zip("CSDB-demos-year_5.1.2-5.1.1_delta.zip", "New", 7);
+    let mut k = w.keeper();
+    k.look(SystemTime::now());
+    assert!(w.at("Downloads/1/7").exists());
+    k.look(later(3));
+    assert!(!w.at("Downloads/1/7").exists() && w.at("Downloads/1/8/b.d64").exists());
+}
+
+/// An update's list comes before its files.
+#[test]
+fn a_fetched_release_can_still_be_run_while_its_update_is_arriving() {
+    let w = World::new();
+    touch(&w.at("Downloads"), "1/7/a1.d64");
+    w.zip("CSDB-demos-year_5.1.2-5.1.1_delta.zip", "New", 7);
+    fs::remove_dir_all(w.at("lib/Demos/New")).unwrap();
+    w.keeper().look(SystemTime::now());
+    served(&w, vec![Ask::Show(vec![fresh_release()]), Ask::Fresh { more: false }], |n| matches!(n, News::Fresh(_)));
+    assert_eq!(w.keeper().store.get::<bool>("empty", "7"), Some(false));
+}
+
+/// Without its list, all there is to go by is the folder's name.
+#[test]
+fn a_game_found_without_its_list_keeps_the_number_it_was_run_by() {
+    let w = World::new();
+    touch(&w.at("lib"), "Games/O/OLD - OLD/Old/G/a.d64");
+    w.installed("CSDB-games", "5.1.2");
+    let mut k = w.keeper();
+    k.look(later(1));
+    let game = |id| crate::fresh::Item { id, category: 0, name: "New Game".into(), group: "G".into(), date: None, added: String::new(), ai: false };
+    crate::fresh::List { items: vec![game(7)], ..Default::default() }.save(&k.store).unwrap();
+    touch(&w.at("lib"), "Games/N/NEW - NEW/New Game/G/a.d64");
+    touch(&w.at("Downloads"), "0/7/a.d64");
+    w.installed("CSDB-games", "5.1.3");
+    drop(k);
+    let mut k = w.keeper();
+    k.look(later(1));
+    assert_eq!(k.store.releases("5.1.3").iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["7"]);
+    assert!(!w.at("Downloads/0/7").exists());
+}

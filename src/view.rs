@@ -6,9 +6,10 @@ use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, path::{Pat
 
 #[allow(clippy::all, dead_code)]
 mod ui { slint::include_modules!(); }
-pub use ui::{App as Window, Do, GroupList, Line, Page, Scan};
-use ui::{Disk, DiskBox, FileRow, KindRow, Row, SetupRow, Tile, YearLink};
+pub use ui::{App as Window, Do, GroupList, Line, Page, Scan, Tile};
+use ui::{Disk, DiskBox, FileRow, KindRow, Row, SetupRow, YearLink};
 
+mod fresh;
 mod game;
 mod show;
 
@@ -71,6 +72,16 @@ pub struct View {
     in_box: Rc<Rows>,
     in_party: Rc<Rows>,
     versions: Rc<Rows>,
+    /// What was just released, and what the server said about each: its date, and whether AI was used.
+    in_fresh: Rc<Rows>,
+    fresh_facts: RefCell<HashMap<String, (String, bool)>>,
+    /// Why that list couldn't be checked.
+    fresh_trouble: RefCell<String>,
+    /// How many are shown, how many there should be if the server has them, and how many were known when it was last asked.
+    fresh_count: Cell<usize>,
+    fresh_wanted: Cell<usize>,
+    fresh_had: Cell<usize>,
+    awaited: RefCell<Option<fresh::Awaited>>,
     filter: RefCell<Filter>,
     running: RefCell<Option<Running>>,
     /// The monitor port of the VICE now running, so helpers for an earlier one stop.
@@ -90,6 +101,8 @@ pub struct View {
     order: RefCell<Vec<(PathBuf, usize)>>,
     /// The release whose disks are being put in order.
     ordering: RefCell<Option<Release>>,
+    /// Where its files were then. They may have been tidied away since.
+    ordering_in: RefCell<PathBuf>,
     new_setup: RefCell<Setup>,
     timers: RefCell<Vec<Timer>>,
     /// Collections the warning is about.
@@ -163,9 +176,9 @@ struct Listing { id: i32, /** Its next answer starts at the top. */ fresh: Cell<
 type Span = (usize, Option<(usize, usize)>);
 
 /// Rows of tiles, built only when they come on screen.
-struct Rows { page: Page, view: Weak<View>, groups: RefCell<Vec<(String, Vec<Card>)>>, rows: RefCell<Vec<Span>>, notify: ModelNotify }
+struct Rows { page: Page, /** There is a button for more at the end. */ more: Cell<bool>, view: Weak<View>, groups: RefCell<Vec<(String, Vec<Card>)>>, rows: RefCell<Vec<Span>>, notify: ModelNotify }
 impl Rows {
-    fn new(page: Page, view: &Weak<View>) -> Rc<Rows> { Rc::new(Rows { page, view: view.clone(), groups: RefCell::default(), rows: RefCell::default(), notify: ModelNotify::default() }) }
+    fn new(page: Page, view: &Weak<View>) -> Rc<Rows> { Rc::new(Rows { page, more: Cell::default(), view: view.clone(), groups: RefCell::default(), rows: RefCell::default(), notify: ModelNotify::default() }) }
     fn set(&self, groups: Vec<(String, Vec<Card>)>, columns: usize) { *self.groups.borrow_mut() = groups; self.lay_out(columns) }
     fn lay_out(&self, columns: usize) {
         let mut rows = vec![];
@@ -187,14 +200,15 @@ impl Rows {
 }
 impl Model for Rows {
     type Data = Row;
-    fn row_count(&self) -> usize { self.rows.borrow().len() }
+    fn row_count(&self) -> usize { self.rows.borrow().len() + self.more.get() as usize }
     fn row_data(&self, i: usize) -> Option<Row> {
+        if self.more.get() && i == self.rows.borrow().len() { return Some(Row { more: true, ..Default::default() }) }
         let (g, span) = *self.rows.borrow().get(i)?;
         let groups = self.groups.borrow();
         let (header, cards) = groups.get(g)?;
         Some(match span {
-            None => Row { header: header.into(), tiles: ModelRc::default() },
-            Some((a, b)) => { let v = self.view.upgrade()?; Row { header: "".into(), tiles: list(cards[a..b].iter().map(|c| v.tile(c, self.page)).collect()) } }
+            None => Row { header: header.into(), ..Default::default() },
+            Some((a, b)) => { let v = self.view.upgrade()?; Row { tiles: list(cards[a..b].iter().map(|c| v.tile(c, self.page)).collect()), ..Default::default() } }
         })
     }
     fn model_tracker(&self) -> &dyn ModelTracker { &self.notify }
@@ -293,8 +307,9 @@ pub fn open<F: Fetch + Send + 'static>(home: &Path, place: Place, fetch: F, gap:
         starred: RefCell::new(store.all::<Release>(shelf::RELEASES).into_iter().map(|l| l.0).collect()),
         pictures: RefCell::default(), opened: Instant::now(), asked: RefCell::default(), wanted: RefCell::default(), picks: RefCell::default(),
         in_box: Rows::new(Page::Box, me), in_party: Rows::new(Page::Tiles, me), versions: Rows::new(Page::Versions, me),
+        in_fresh: Rows::new(Page::Fresh, me), fresh_facts: RefCell::default(), fresh_trouble: RefCell::default(), fresh_count: Cell::default(), fresh_wanted: Cell::default(), fresh_had: Cell::default(), awaited: RefCell::default(),
         filter: RefCell::new(Filter { recent: true, ..Default::default() }),
-        running: RefCell::default(), port: Arc::default(), turn: Cell::default(), waiting: RefCell::default(), errands, last: RefCell::default(), away: Cell::default(), looking_out: Cell::default(), order: RefCell::default(), ordering: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), missing: RefCell::default(),
+        running: RefCell::default(), port: Arc::default(), turn: Cell::default(), waiting: RefCell::default(), errands, last: RefCell::default(), away: Cell::default(), looking_out: Cell::default(), order: RefCell::default(), ordering: RefCell::default(), ordering_in: RefCell::default(), new_setup: RefCell::default(), timers: RefCell::default(), missing: RefCell::default(),
         search, reader, shared, in_found: Lines::new(Page::Found, me), in_group: RefCell::new(Rc::new(Listing { id: 0, fresh: Cell::default(), lines: Lines::new(Page::Group, me) })), group_lists: Rc::default(), next_list: Cell::new(1),
         looking: RefCell::default(), group: RefCell::default(), family: RefCell::default(), before: RefCell::default(), typed: Cell::default(), fresh: Cell::default(), reading: Cell::default(),
         show: RefCell::default(), shows: Cell::default(), intros: Cell::default(), finding: Cell::default(), watched: RefCell::default(), in_watched: Lines::new(Page::Show, me),
@@ -398,6 +413,9 @@ impl View {
         });
         on!(on_surprise, |v| v.surprise());
         on!(on_open_show, |v| v.open_show());
+        on!(on_open_fresh, |v| v.open_fresh());
+        on!(on_check_fresh, |v| v.check_fresh(false));
+        on!(on_set_fresh_kind, |v, k| v.set_fresh_kind(k));
         on!(on_play_show, |v| v.play_show());
         on!(on_next_intro, |v| v.next_intro());
         on!(on_stay, |v| v.stay());
@@ -418,6 +436,7 @@ impl View {
         act!(on_show_more, |v| match v.window.get_page() {
             Page::Found => { v.all_matches.set(true); v.search_again() }
             Page::Group => v.show_all_of_year(),
+            Page::Fresh => v.more_fresh(),
             _ => { v.unfolded.set(!v.unfolded.get()); v.draw_year() }
         });
         on!(on_open_competitions, |v| v.open_competitions());
@@ -436,7 +455,7 @@ impl View {
             v.fill_box()
         });
         on!(on_search_box, |v, t| { v.filter.borrow_mut().text = t.into(); v.fill_box() });
-        on!(on_cols_changed, |v, n| for r in [&v.in_box, &v.in_party, &v.versions] { r.lay_out(n as usize) });
+        on!(on_cols_changed, |v, n| for r in [&v.in_box, &v.in_party, &v.versions, &v.in_fresh] { r.lay_out(n as usize) });
         on!(on_play_file, |v, i| v.play_file(i as usize));
         on!(on_play_memory, |v, i| v.play_memory(i as usize));
         on!(on_play_setup, |v, name| {
@@ -484,6 +503,7 @@ impl View {
         w.set_box_rows(self.in_box.clone().into());
         w.set_tile_rows(self.in_party.clone().into());
         w.set_version_rows(self.versions.clone().into());
+        w.set_fresh_rows(self.in_fresh.clone().into());
         w.set_found_lines(self.in_found.clone().into());
         w.set_group_lists(self.group_lists.clone().into());
         w.set_year_lines(self.in_years.clone().into());
@@ -546,6 +566,9 @@ impl View {
                 if w.get_page() == Page::Old { self.step_to(What::Old(year)) }
                 else if *self.what.borrow() == Some(What::Old(year)) { self.fill_old(year); w.set_disc_starred(false) }
             }
+            News::Fresh(result) => self.checked_fresh(result),
+            News::Fetching { key, at, of } => self.still_fetching(&key, at, of),
+            News::Fetched { key, result } => self.fetched(&key, result),
             News::Shelf => self.show_shelf_again(),
             News::Updating(on) => {
                 self.window.set_updating(on);
@@ -560,6 +583,8 @@ impl View {
             News::Disc(version) => {
                 self.window.set_busy(false);
                 self.show_shelf_again();
+                // Some of it may have just arrived.
+                if self.window.get_page() == Page::Fresh { self.draw_fresh() }
                 let here = What::Mixed(version);
                 let (first, open) = { let w = self.what.borrow(); (w.is_none(), *w == Some(here.clone())) };
                 let page = self.window.get_page();
@@ -577,7 +602,7 @@ impl View {
                         *self.looking.borrow_mut() = looking;
                         self.window.set_page(page)
                     }
-                    else if matches!(page, Page::Settings | Page::Competitions | Page::Old | Page::Show) { self.go(page) }
+                    else if matches!(page, Page::Settings | Page::Competitions | Page::Old | Page::Show | Page::Fresh) { self.go(page) }
                 }
             }
             News::Looked(key) => {
@@ -1086,11 +1111,13 @@ impl View {
         // Data for a memory expansion is no use without the program that reads it.
         let lacks = if self.store.get::<bool>("only data", &r.key) == Some(true) { "Program missing" } else { "No files in Assembly64" };
         let year = if r.year > 0 { r.year.to_string() } else { String::new() };
+        let (date, ai) = self.fresh_facts.borrow().get(&r.key).cloned().unwrap_or_default();
+        let date = d.date.or(Some(date).filter(|d| !d.is_empty()));
         Tile {
             key: key.into(),
             name: r.name.as_str().into(), kind: r.kind.one().into(), group: r.group.as_str().into(),
-            date: d.date.map(|d| shelf::pretty(&d)).unwrap_or(year).into(), reason: c.reason.as_str().into(),
-            others: c.others as i32, page: game.is_some(), place: c.place as i32, is_new: c.new, ai: d.ai, empty: c.releases.iter().all(empty), lacks: lacks.into(), format: format.unwrap_or_default().into(), versions: c.releases.len() as i32, note: note.into(), on_csdb: self.number(r).is_some(),
+            date: date.map(|d| shelf::pretty(&d)).unwrap_or(year).into(), reason: c.reason.as_str().into(),
+            others: c.others as i32, page: game.is_some(), place: c.place as i32, is_new: c.new, ai: d.ai || ai, empty: c.releases.iter().all(empty), lacks: lacks.into(), format: format.unwrap_or_default().into(), versions: c.releases.len() as i32, note: note.into(), on_csdb: self.number(r).is_some(),
             starred: self.starred.borrow().contains(&r.key), liked: self.liked.borrow().contains(&r.group),
             has_image: image.is_some(), image: image.unwrap_or_default(),
         }
@@ -1171,7 +1198,7 @@ impl View {
         }
         if let Some(g) = step.game { self.show_game(g) }
         w.set_page(step.page);
-        if matches!(step.page, Page::Competitions | Page::Old | Page::Show) { w.set_selected("".into()) }
+        if matches!(step.page, Page::Competitions | Page::Old | Page::Show | Page::Fresh) { w.set_selected("".into()) }
         self.redraw(|_| true)
     }
     /// Whether the page was opened from a list, so Back has to go on working. News can wait until they leave it.
@@ -1182,7 +1209,7 @@ impl View {
         self.window.set_summary(summary.into());
         let empty = Step { page: Page::Empty, heading: heading.into(), what: None, list: None, game: None };
         if let Some(b) = self.before.borrow_mut().as_mut() { *b = (empty, vec![]) }
-        else if !matches!(self.window.get_page(), Page::Settings | Page::Competitions | Page::Old | Page::Show) { self.window.set_page(Page::Empty) }
+        else if !matches!(self.window.get_page(), Page::Settings | Page::Competitions | Page::Old | Page::Show | Page::Fresh) { self.window.set_page(Page::Empty) }
         else { *self.back.borrow_mut() = vec![empty] }
     }
 
@@ -1200,6 +1227,7 @@ impl View {
         }).collect();
         let mut page = |name: &str, opens| boxes.push(DiskBox { name: name.into(), opens, ..Default::default() });
         if !self.old_years.borrow().is_empty() || self.in_old.row_count() > 0 { page("Disks", 2) }
+        page("Just released", 4);
         if self.has_competitions.get() { page("Competitions", 1) }
         if self.intros.get() > 0 { page("Intro show", 3) }
         self.window.set_boxes(list(boxes))
@@ -1351,7 +1379,7 @@ impl View {
     /// Redraws every tile for a release that passes the test.
     fn redraw(&self, about: impl Fn(&Release) -> bool) {
         if self.picks.borrow().iter().any(|c| c.releases.iter().any(&about)) { self.draw_picks() }
-        for r in [&self.in_box, &self.in_party, &self.versions] { r.refresh(&about) }
+        for r in [&self.in_box, &self.in_party, &self.versions, &self.in_fresh] { r.refresh(&about) }
         for l in [&self.in_found, &self.in_group.borrow().lines, &self.in_watched, &self.in_game] { l.refresh(|s| matches!(s, Shown::Item(i) | Shown::Made(Made { item: i, .. }) | Shown::Version(i, _) if about(&i.release))) }
         self.draw_show()
     }
@@ -1429,6 +1457,7 @@ impl View {
     fn stop(&self) {
         self.port.store(0, Ordering::SeqCst);
         self.turn.set(self.turn.get() + 1);
+        self.stop_fetching();
         let looking = self.waiting.borrow_mut().take().is_some();
         let on_ultimate = self.window.get_on_ultimate();
         self.window.set_on_ultimate(false);
@@ -1443,7 +1472,7 @@ impl View {
             u.give_up();
             self.send_errand(move || u.stop(), move |v, done| if let Err(t) = done {
                 // By now something else may be in the bar.
-                if v.running.borrow().is_some() || v.waiting.borrow().is_some() { return }
+                if v.running.borrow().is_some() || v.waiting.borrow().is_some() || v.awaited.borrow().is_some() { return }
                 // It may say why a show ended.
                 v.say(format!("{} It may still be running: {t}.", v.window.get_status()).trim());
                 v.window.set_on_ultimate(!again)
@@ -1479,15 +1508,20 @@ impl View {
     fn run(&self, key: &str, file: Option<PathBuf>) { self.run_with(key, file, None) }
     fn run_with(&self, key: &str, file: Option<PathBuf>, image: Option<PathBuf>) {
         let Some(r) = self.known.borrow().get(key).cloned() else { return };
+        // It starts as soon as it's here.
+        if self.awaits(key) { return }
         self.stop();
-        if !self.connected() { return self.say("Connect the drive with your Assembly64 library to run this.") }
+        let r = self.best_of(&r);
+        if self.must_fetch(&r) { return self.fetch(r, file, image) }
+        let library = self.library_of(&r);
+        if !library.as_ref().is_some_and(|l| l.connected()) { return self.say("Connect the drive with your Assembly64 library to run this.") }
         // An update may have given its file another number.
         let r = if intros::is_intro(key) {
-            let now = self.library.borrow().as_ref().and_then(|l| intros::as_it_was(&self.place.borrow().index(), l, &r));
+            let now = library.as_ref().and_then(|l| intros::as_it_was(&self.place.borrow().index(), l, &r));
             let Some(now) = now else { return self.say(&format!("{} isn't in your Assembly64 library any more.", r.name)) };
             now
         } else { r };
-        let all = self.library.borrow().as_ref().map(|l| l.files(&r)).unwrap_or_default();
+        let all = library.as_ref().map(|l| l.files(&r)).unwrap_or_default();
         let disks = self.disks_of(&r, &all);
         let count = disks.len();
         let mut files = disks.clone();
@@ -1498,7 +1532,7 @@ impl View {
         let index = among(&files, file);
         let Some(first) = files.get(index).cloned() else { return self.say(&format!("Assembly64 has no files for {}.", r.name)) };
         let setup = vice::setup_for(&self.store, &r.key, r.kind, &first);
-        let memory = if vice::takes_memory(&first) { self.library.borrow().as_ref().map(|l| l.memory(&r, Some(&first))).unwrap_or_default() } else { vec![] };
+        let memory = if vice::takes_memory(&first) { library.as_ref().map(|l| l.memory(&r, Some(&first))).unwrap_or_default() } else { vec![] };
         let image = memory.get(among(&memory, image)).cloned();
         let chosen = Chosen { release: r, files, count, index, memory, image, setup, set_aside: false };
         if chosen.setup.ultimate { self.try_ultimate(chosen) } else { self.start_vice(chosen, None) }
@@ -1506,7 +1540,7 @@ impl View {
 
     /// VICE and the Ultimate both get copies, starting from anything saved before.
     fn copies(&self, c: &Chosen) -> Result<Copies> {
-        let dir = self.library.borrow().as_ref().and_then(|l| l.find(&c.release)).unwrap_or_default();
+        let dir = self.library_of(&c.release).and_then(|l| l.find(&c.release)).unwrap_or_default();
         // Every side, so any can be swapped in. A file that isn't a side runs alone.
         let mut wanted = c.files[..c.count].to_vec();
         if c.index >= c.count { wanted.push(c.file().into()) }
@@ -1680,6 +1714,7 @@ impl View {
 
     fn fix_disks(&self) {
         let Some((r, files, disks)) = self.running.borrow().as_ref().map(|r| (r.release.clone(), r.files.clone(), r.disks.len())) else { return };
+        *self.ordering_in.borrow_mut() = self.library_of(&r).and_then(|l| l.find(&r)).unwrap_or_default();
         *self.ordering.borrow_mut() = Some(r);
         *self.order.borrow_mut() = files.into_iter().enumerate().filter(|(_, f)| is_disk(f)).map(|(i, f)| (f, if i < disks { i + 1 } else { 0 })).collect();
         self.draw_order();
@@ -1699,7 +1734,7 @@ impl View {
         let Some(r) = self.ordering.borrow_mut().take() else { return self.go_back() };
         let mut o: Vec<_> = self.order.borrow().iter().filter(|x| x.1 > 0).cloned().collect();
         o.sort_by_key(|x| x.1);
-        let dir = self.library.borrow().as_ref().and_then(|l| l.find(&r)).unwrap_or_default();
+        let dir = self.ordering_in.borrow().clone();
         let paths: Vec<PathBuf> = o.into_iter().map(|x| x.0.strip_prefix(&dir).map(Path::to_path_buf).unwrap_or(x.0)).collect();
         let _ = if automatic || paths.is_empty() { self.store.remove("disks", &r.key) } else { self.store.put("disks", &r.key, &paths) };
         self.go_back();

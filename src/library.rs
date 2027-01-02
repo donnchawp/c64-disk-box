@@ -161,6 +161,9 @@ pub fn everything(dir: &Path) -> BTreeMap<String, PathBuf> {
     out
 }
 
+/// Whether a file is something to run, or what such a file needs.
+pub fn runs(f: &Path) -> bool { let e = extension(f); e == "reu" || PLAYABLE.contains(&e.as_str()) }
+
 /// Everything in a folder and those inside it, with how deep each is.
 fn inside(dir: &Path) -> Vec<(u8, PathBuf)> {
     fn walk(dir: &Path, depth: u8, out: &mut Vec<(u8, PathBuf)>) {

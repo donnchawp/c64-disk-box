@@ -10,7 +10,7 @@ export struct Tile {
     // Its name opens a page about the game.
     page: bool,
 }
-export struct Row { header: string, tiles: [Tile] }
+export struct Row { header: string, tiles: [Tile], /* A button for more of them. */ more: bool }
 // One line of a list: a heading, a competition, a way to see more, a group or a release.
 // A picture that is shown small until it is clicked.
 // `at` is its place among all of them, as some may not have been read yet.

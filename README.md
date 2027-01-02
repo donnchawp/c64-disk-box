@@ -10,7 +10,7 @@ If you don't fancy what's on it, click **Make me another disk** and you'll get a
 
 [Here's a three minute video](https://youtu.be/XQlh1OK7Rfo) of it working. There's a short introduction, with a link to the downloads, at [c64diskbox.wordpress.com](https://c64diskbox.wordpress.com/).
 
-You'll need Assembly64, because it does all the downloading, and the latest version of VICE. You can do without VICE if you have an Ultimate 64, but tapes won't run. I've mostly used this on a Mac, but it has run a demo on Linux too.
+You'll need Assembly64, because it downloads the collections this reads, and the latest version of VICE. You can do without VICE if you have an Ultimate 64, but tapes won't run. I've mostly used this on a Mac, but it has run a demo on Linux too.
 
 ## Installing it
 
@@ -27,6 +27,7 @@ The first time you open it, macOS will ask if it can use your Documents folder, 
 ## Using it
 
 - **What's new** on the left has everything from the latest Assembly64 update: a mixed disk, and any competitions that got new entries. The next update takes its place, so star a disk if you want to keep it.
+- **Just released** lists what's been added to Assembly64 since your last update. Click one and it runs. There's more about that below.
 - **★** keeps a release, or a whole disk, in your favourites.
 - **♥** is for groups. If you like a group, new disks will try to include one of their games.
 - **Click a group's name** anywhere to see everything of theirs in your library.
@@ -81,6 +82,14 @@ The library doesn't say when a game came out. If you have GameBase64 (there's mo
 
 If you don't, or if it's a game that GameBase64 doesn't know, the app looks for its music in the HVSC collections and uses the year from that. It's wrong now and then, and a game with no date might turn up as a surprise.
 
+## Just released
+
+New things turn up on Assembly64's server between updates. **Just released** lists the ones your last update didn't have, going back a month at most. They're sorted by the day they were added, so you'll see some very old releases in there as well, if somebody only just uploaded them.
+
+Click one and the app gets its files from the server, then runs it. It's usually quick, but there's a second between files, so a demo with a few disks takes longer. The files are kept, so that only happens once. When the release arrives in an update the app uses that copy, and deletes its own. Your saves and stars stay.
+
+The list is checked when you open it, if that hasn't been done in the last hour. Click **Check again** if you can't wait.
+
 ## GameBase64
 
 If you have the [GameBase64](https://gb64.com) collection, choose its folder in **Settings**. Click the name of a game and you'll get its screenshots, covers, adverts, manual and notes, along with all the versions of it in your library. Clicking the picture still runs it.
@@ -113,7 +122,9 @@ The screenshots, ratings and dates come from [CSDb](https://csdb.dk). [Their rul
 
 The app only asks for what you're looking at, one request at a time with a second between them, and it keeps the answers. The service is for personal, non-profit use, so please don't be mean to it.
 
-To get a screenshot, the app needs the release's number on CSDb, and your library only has those for the latest update. For everything else it asks Assembly64's server, which Scooby kindly let me use. It sends the name and group of the release you're looking at, and nothing about you. That's one request at a time with a second between them too, and nothing is sent until you've added your e-mail address.
+To get a screenshot, the app needs the release's number on CSDb, and your library only has those for the latest update. For everything else it asks Assembly64's server, which Scooby kindly let me use. It sends the name and group of the release you're looking at, and nothing about you. That's one request at a time with a second between them too, and it isn't asked for those numbers until you've added your e-mail address.
+
+The list in **Just released** comes from that server as well, and so do the files when you run something from it. So it can tell what was run, but not who you are. You don't need an e-mail address for that, but there won't be any screenshots without one.
 
 If it can't be sure which release is the right one, you won't get a screenshot. I'd rather that than the wrong picture.
 
@@ -126,6 +137,7 @@ Everything is in `~/Documents/C64 Disk Box`:
 - `Data` has your boxes, stars, setups and settings, and that includes your e-mail address. The search index, `library.db`, is in there too. It's about 300MB for a full library.
 - `Pictures` has the screenshots from CSDb.
 - `Saves` has any disks that a game saved to.
+- `Downloads` has the files of anything you ran from **Just released**, until an update brings them.
 - `VICE` has working files for the VICE that's running, and the default settings in `standard.ini`. Delete that one if you want to start again with a standard C64.
 
 You can move it all to another folder in **Settings → Your disks**. The only thing kept anywhere else is a note of where that folder is, in `~/.config/c64-disk-box/location`. To back it up, quit the app and copy the folder.

@@ -171,3 +171,35 @@ fn a_pasted_address_or_number_leads_to_the_right_page() {
     assert_eq!(linked("https://csdb.dk/release/?id=266920#comments"), Some(Linked::Release(266920)));
     for t in ["", "X2026", "0", "https://csdb.dk/group/?id=3485", "https://csdb.dk/event/", "https://example.org/event/?id=3485", "https://example.org/csdb.dk/event/?id=3485"] { assert_eq!(linked(t), None, "{t}") }
 }
+
+/// Answers one request like a web server would.
+fn web_server(status: &'static str, body: Vec<u8>) -> String {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}/", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut c = l.accept().unwrap().0;
+        let _ = c.read(&mut [0; 4096]);
+        let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n", body.len());
+        let _ = c.write_all(&body);
+    });
+    at
+}
+
+/// It used to be cut short without a word.
+#[test]
+fn a_reply_that_is_too_long_is_an_error() {
+    let web = crate::csdb::Web::default();
+    assert_eq!(web.assembly(&web_server("200 OK", vec![1; 16_800_000])).unwrap().len(), 16_800_000);
+    assert!(web.assembly(&web_server("200 OK", vec![1; 21_000_000])).is_err());
+    assert!(web.get(&web_server("200 OK", vec![1; 8_000_001]), "me@example.org").is_err());
+}
+
+#[test]
+fn no_files_is_told_from_trouble_and_from_being_told_to_stop() {
+    let ask = |status, body: &str| crate::csdb::Web::default().assembly(&web_server(status, body.into())).unwrap_err();
+    assert!(ask("500 Oops", r#"{"message":"Directory/file /x/1/ did not exist"}"#).is::<crate::csdb::Absent>());
+    let e = ask("500 Oops", "database down");
+    assert!(!e.is::<crate::csdb::Absent>() && !e.is::<Blocked>());
+    assert!(ask("429 Slow down", "").is::<Blocked>());
+}

@@ -4,6 +4,7 @@ use anyhow::{bail, Context, Result};
 use std::{fs, path::{Path, PathBuf}};
 
 const NAME: &str = "C64 Disk Box";
+pub const DOWNLOADS: &str = "Downloads";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place(pub PathBuf);
@@ -12,6 +13,8 @@ impl Place {
     pub fn index(&self) -> PathBuf { self.0.join("Data/library.db") }
     pub fn pictures(&self) -> PathBuf { self.0.join("Pictures") }
     pub fn saves(&self) -> PathBuf { self.0.join("Saves") }
+    /// Files of what was just released, until the library has them.
+    pub fn downloads(&self) -> PathBuf { self.0.join(DOWNLOADS) }
     /// Working files for the VICE that is running. Never worth keeping.
     pub fn vice(&self) -> PathBuf { self.0.join("VICE") }
 }
@@ -79,9 +82,9 @@ pub fn choose(now: &Place, picked: &Path) -> Result<Place> {
 /// Copies everything worth keeping. If anything fails, `to` is left as it was.
 pub fn copy(s: &Store, from: &Place, to: &Place) -> Result<()> {
     let data = to.db().parent().context("no folder")?.to_path_buf();
-    let ours = [to.pictures(), to.saves(), data];
+    let ours = [to.pictures(), to.saves(), to.downloads(), data];
     if let Some(p) = ours.iter().find(|p| p.exists()) { bail!("{} is already there", p.display()) }
-    let done = copy_dir(&from.pictures(), &to.pictures()).and_then(|_| copy_dir(&from.saves(), &to.saves())).and_then(|_| s.copy_to(&to.db()));
+    let done = copy_dir(&from.pictures(), &to.pictures()).and_then(|_| copy_dir(&from.saves(), &to.saves())).and_then(|_| copy_dir(&from.downloads(), &to.downloads())).and_then(|_| s.copy_to(&to.db()));
     if done.is_err() { for d in ours { let _ = fs::remove_dir_all(d); } }
     // Only saves time. Without it, the library is read again.
     else if from.index().is_file() && Index::look_at(&from.index()).and_then(|i| i.copy_to(&to.index())).is_err() { Index::delete(&to.index()) }
@@ -90,7 +93,7 @@ pub fn copy(s: &Store, from: &Place, to: &Place) -> Result<()> {
 
 /// Removes the app's own folders, and the one around them if nothing else is in it.
 pub fn clear(p: &Place) {
-    for d in [p.pictures(), p.saves(), p.vice()] { let _ = fs::remove_dir_all(d); }
+    for d in [p.pictures(), p.saves(), p.downloads(), p.vice()] { let _ = fs::remove_dir_all(d); }
     if let Some(d) = p.db().parent() { let _ = fs::remove_dir_all(d); }
     let _ = fs::remove_file(p.0.join(".DS_Store"));
     let _ = fs::remove_dir(&p.0);
