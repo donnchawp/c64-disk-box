@@ -7,10 +7,11 @@ fn fill(p: &Place) -> Store {
     s.put("starred release", "5", &"Bomb Jack").unwrap();
     touch(&p.0, "Pictures/5.png");
     touch(&p.0, "Saves/Bomb Jack/side1.d64");
+    touch(&p.0, "Downloads/1/7/a.d64");
     s
 }
 fn intact(p: &Place) -> bool {
-    Store::open(&p.db()).unwrap().get::<String>("starred release", "5").as_deref() == Some("Bomb Jack") && p.pictures().join("5.png").is_file() && p.saves().join("Bomb Jack/side1.d64").is_file()
+    Store::open(&p.db()).unwrap().get::<String>("starred release", "5").as_deref() == Some("Bomb Jack") && p.pictures().join("5.png").is_file() && p.saves().join("Bomb Jack/side1.d64").is_file() && p.downloads().join("1/7/a.d64").is_file()
 }
 
 #[test]

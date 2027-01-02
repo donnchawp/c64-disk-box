@@ -123,7 +123,7 @@ fn free(f: &Path) -> PathBuf {
 }
 
 /// Works as a file name anywhere, and in VICE's monitor.
-fn safe(name: &str) -> String {
+pub(crate) fn safe(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
     let s = s.trim_matches(['.', ' ']);
     if s.is_empty() { "_".into() } else { s.chars().take(120).collect() }
